@@ -223,6 +223,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         if w::primary_icon(ui, &th, ICON_DOWNLOAD, "Download update").clicked() {
                             ctx.open_url(egui::OpenUrl::new_tab(url));
                         }
+                        // Up to 0.1.4 each APK was signed with a throwaway key, so Android refuses to
+                        // install a newer one over it. From then on every release uses the same key.
+                        if cfg!(target_os = "android") && newer("0.1.5", crate::VERSION) {
+                            ui.add_space(8.0);
+                            ui.add(egui::Label::new(RichText::new("If Android says the app was not installed, uninstall Donat once and install the downloaded file. Older versions were signed with a different key; updates after this one install normally.").size(12.5).color(th.text2)).wrap());
+                        }
                     } else if w::primary_icon(ui, &th, ICON_SYSTEM_UPDATE_ALT, "Download and install").clicked() {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         {

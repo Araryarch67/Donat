@@ -79,12 +79,17 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          PUBLISH: ${{ startsWith(github.ref, 'refs/tags/') || inputs.tag != '' }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > release.keystore
             pass="$KEYSTORE_PASS"
+          elif [ "$PUBLISH" = true ]; then
+            # A release signed with a throwaway key can never be updated in place on phones.
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret missing: releases must use the fixed key."
+            exit 1
           else
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret; signing with a one-off key."
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret; signing this test build with a one-off key."
             pass="donat-ci"
             keytool -genkeypair -keystore release.keystore -alias donat -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass "$pass" -keypass "$pass" -dname "CN=Donat" -noprompt

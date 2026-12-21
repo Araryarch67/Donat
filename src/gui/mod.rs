@@ -70,8 +70,14 @@ impl SafeArea {
                 if let Some((bars, kb)) = got {
                     let ppp = ctx.pixels_per_point();
                     let kb = (kb / ppp).round();
-                    if (kb - self.kb_target).abs() >= 1.0 {
+                    if kb > self.kb_target + 1.0 {
+                        // Opened or grew: bring the field being typed in back into view.
                         self.follow = 20;
+                    } else if kb < 1.0 && self.kb_target >= 1.0 {
+                        // Closed (Back, swipe down): typing is over. Drop the text focus so egui
+                        // neither reopens the keyboard nor keeps pulling the page to the field.
+                        self.follow = 0;
+                        ctx.memory_mut(|m| m.stop_text_input());
                     }
                     self.insets = bars.map(|v| (v / ppp).round());
                     self.kb_target = kb;
@@ -964,6 +970,11 @@ impl App {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.safe.apply(ctx, raw);
+        // Screenshot harness: the real mouse may sit over the test window; keep its clicks and
+        // scrolls out so every capture shows only what the app draws by itself.
+        if std::env::var_os("DONAT_SCREENSHOT").is_some() {
+            raw.events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } | egui::Event::Touch { .. } | egui::Event::PointerGone));
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

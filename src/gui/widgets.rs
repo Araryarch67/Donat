@@ -150,10 +150,14 @@ pub fn switch(ui: &mut Ui, th: &Theme, on: &mut bool, label: &str) -> Response {
 
 /// Settings row: title + description left, control right.
 pub fn row<R>(ui: &mut Ui, th: &Theme, title: &str, desc: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
-    // The control keeps its natural width and the text takes the rest. When last frame's control
-    // leaves the text under 140 pt (phones, wide segmented controls) the control moves below.
-    let id = ui.next_auto_id().with("row_ctrl_w");
-    let prev: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
+    // The control keeps its natural width and the text takes the rest; when that leaves the text
+    // under 140 pt (phones, wide segmented controls) the control moves below the text.
+    // Keyed by title, not by position, so one row changing shape never disturbs the rows after it,
+    // and with a 24 pt band between the two shapes so a row can't flip back and forth each frame.
+    let id = ui.scope_id().with(("row_ctrl", title));
+    let (w, was_stacked): (f32, bool) = ui.ctx().data(|d| d.get_temp(id)).unwrap_or((0.0, false));
+    let need = w + 140.0 + ui.spacing().item_spacing.x;
+    let stacked = if was_stacked { need + 24.0 > ui.available_width() } else { need > ui.available_width() };
     let text = |ui: &mut Ui, w: f32| {
         ui.allocate_ui_with_layout(Vec2::new(w, 44.0), egui::Layout::top_down(egui::Align::Min).with_main_align(egui::Align::Center).with_main_justify(true), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -163,13 +167,12 @@ pub fn row<R>(ui: &mut Ui, th: &Theme, title: &str, desc: &str, control: impl Fn
             }
         });
     };
-    if prev + 140.0 + ui.spacing().item_spacing.x > ui.available_width() {
+    if stacked {
         return ui
             .vertical(|ui| {
                 text(ui, ui.available_width());
                 let r = ui.horizontal(|ui| control(ui));
-                // Measure again so the row goes back to one line when there is room.
-                ui.ctx().data_mut(|d| d.insert_temp(id, r.response.rect.width().min(prev)));
+                ui.ctx().data_mut(|d| d.insert_temp(id, (r.response.rect.width(), true)));
                 r.inner
             })
             .inner;
@@ -178,8 +181,10 @@ pub fn row<R>(ui: &mut Ui, th: &Theme, title: &str, desc: &str, control: impl Fn
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let start = ui.cursor().max.x;
             let r = control(ui);
-            let w = start - ui.cursor().max.x;
-            ui.ctx().data_mut(|d| d.insert_temp(id, w));
+            // The cursor sits one item gap left of the control: measure the control alone,
+            // the same quantity the stacked branch records.
+            let w = start - ui.cursor().max.x - ui.spacing().item_spacing.x;
+            ui.ctx().data_mut(|d| d.insert_temp(id, (w.max(0.0), false)));
             text(ui, ui.available_width());
             r
         })
@@ -291,11 +296,20 @@ pub fn segmented(ui: &mut Ui, th: &Theme, labels: &[String], selected: usize, fu
     // PLACEHOLDER text colour lets each cell pick its own colour when painting.
     let galleys: Vec<_> = labels.iter().map(|l| ui.painter().layout_no_wrap(l.clone(), font.clone(), Color32::PLACEHOLDER)).collect();
     let natural = galleys.iter().map(|g| g.size().x + 32.0).fold(0.0, f32::max);
-    let cw = if full_width { ui.available_width() / labels.len() as f32 } else { natural };
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(cw * labels.len() as f32, 38.0), Sense::hover());
+    let n = labels.len() as f32;
+    let room = ui.available_width();
+    // Never wider than the space it has: on narrow screens cells shrink and labels wrap.
+    let cw = if full_width || natural * n > room { room / n } else { natural };
+    let galleys: Vec<_> = if natural > cw {
+        labels.iter().map(|l| ui.painter().layout(l.clone(), font.clone(), Color32::PLACEHOLDER, cw - 12.0)).collect()
+    } else {
+        galleys
+    };
+    let h = galleys.iter().map(|g| g.size().y + 18.0).fold(38.0, f32::max);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(cw * n, h), Sense::hover());
     let mut clicked = None;
     for (i, g) in galleys.into_iter().enumerate() {
-        let cell = Rect::from_min_size(rect.min + Vec2::new(i as f32 * cw, 0.0), Vec2::new(cw, 38.0));
+        let cell = Rect::from_min_size(rect.min + Vec2::new(i as f32 * cw, 0.0), Vec2::new(cw, h));
         let resp = ui.interact(cell, ui.scope_id().with(("seg", i)), Sense::click());
         let sel = i == selected;
         if sel {

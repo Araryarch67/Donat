@@ -268,8 +268,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if app.settings.pin_scope.is_empty() {
                 app.settings.pin_scope = "both".into();
             }
-            ui.horizontal(|ui| {
-                ui.label(t("label-lock-scope", "Lock Scope"));
+            w::row(ui, &th, &t("label-lock-scope", "Lock Scope"), "", |ui| {
                 let scopes = [("both", "lock-scope-both", "Gallery & History"), ("gallery", "lock-scope-gallery", "Gallery Only"), ("history", "lock-scope-history", "History Only")];
                 let labels: Vec<String> = scopes.iter().map(|(_, k, d)| app.tr.t(k, d)).collect();
                 let cur = scopes.iter().position(|s| s.0 == app.settings.pin_scope).unwrap_or(0);
@@ -294,25 +293,27 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     // Diagnostics
     w::section(ui, &th, &t("section-diagnostics", "Diagnostics"));
     w::card(ui, &th, |ui| {
-        ui.horizontal(|ui| {
-            let ff = crate::download::ffmpeg_available();
-            ui.label(
+        // Wrapping labels: a long unbroken line would widen the card past a phone's screen.
+        let ff = crate::download::ffmpeg_available();
+        ui.add(
+            egui::Label::new(
                 RichText::new(if ff { "ffmpeg: found" } else { "ffmpeg: not found (needed for HLS, YouTube merges and video tools)" })
                     .color(if ff { th.success } else { th.error })
                     .size(super::TYPE_BODY),
-            );
-        });
+            )
+            .wrap(),
+        );
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let b = crate::scribd::browser_path();
-            ui.label(
+            ui.add(egui::Label::new(
                 RichText::new(match &b {
                     Some(p) => format!("Browser for Scribd/deep sniff: {}", p.display()),
                     None => "No Chrome/Edge found (needed for Scribd and deep sniff)".into(),
                 })
                 .size(super::TYPE_BODY)
                 .color(if b.is_some() { th.success } else { th.text2 }),
-            );
+            ).wrap());
         }
         let running = app.settings.health_running.as_ref().is_some_and(|t| t.take().is_none());
         if !running {
@@ -331,7 +332,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
         });
         for h in app.settings.health.lock().unwrap().iter() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(if h.ok { ICON_CHECK_CIRCLE.outlined().rich_text().color(th.success) } else { ICON_ERROR.outlined().rich_text().color(th.error) });
                 ui.label(&h.name);
                 ui.label(RichText::new(if h.status == 0 { "unreachable".to_string() } else { format!("HTTP {} · {} ms", h.status, h.ms) }).size(12.0).color(th.text2));

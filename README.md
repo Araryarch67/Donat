@@ -23,7 +23,8 @@ Donat saves videos, audio and photos from a link or from a whole profile. It run
 - **Paste and download.** Detects the platform and lists every available quality. Batch mode accepts many links at once.
 - **Profiles.** Browse a creator's posts in a native-style feed, with inline video playback and swipeable photo posts.
 - **Fast transfers.** Large files are fetched over parallel connections, and a Downloads page shows live progress.
-- **Built-in tools.** Background removal and chroma key with on-device AI models, twibbon frames, plus video, audio, image and PDF utilities.
+- **Gallery and albums.** Everything you save lands in one Gallery. Group files into your own albums without moving them.
+- **16 built-in tools.** Background removal, chroma key and twibbon frames, plus video, audio, image, PDF and lookup utilities.
 - **Private by design.** Sign-in sessions stay on your device and are sent only to the platform they belong to.
 - **Automatic updates.** New releases are detected on launch and installed in one click.
 
@@ -53,14 +54,43 @@ WhatsApp profile photos and statuses are available from **Tools**.
 
 ### Tools
 
-| Category | Tools |
+**Image**
+
+| Tool | What it does |
 |---|---|
-| Image | Remove background (MODNet, ISNet, U²-Net), remove colour, twibbon, image converter |
-| Video and audio | Video compressor, video to audio, FPS converter |
-| PDF | Compress PDF, images to PDF, PDF to images |
-| Web | Media sniffer, link resolver |
-| Lookup | Username checker, TikTok user finder, anime scene search |
-| WhatsApp | Profile photos and statuses |
+| Remove background | Cut out the subject with on-device AI models (MODNet, ISNet, U²-Net). Restore and eraser brushes fix the edges by hand. |
+| Remove colour | Chroma key a green screen, white backdrop or any flat colour to transparent. The colour is picked automatically. |
+| Twibbon | Place a photo inside a twibbon frame template. The frame's photo area is detected automatically; drag and zoom to fit. |
+| Image Converter | Convert between WebP, JPG and PNG, and adjust quality or scale. |
+
+**Video and audio**
+
+| Tool | What it does |
+|---|---|
+| Video Compressor | Reduce video file size while keeping visual quality. |
+| Video to Audio | Extract the soundtrack from any local video file. |
+| Video FPS Converter | Change the frame rate to 15, 24, 30, 60 or a custom value. |
+
+**PDF**
+
+| Tool | What it does |
+|---|---|
+| Compress PDF | Reduce PDF file size while keeping it readable. |
+| Images to PDF | Combine several photos or images into one PDF. |
+| PDF to Images | Export PDF pages as high-quality JPG or PNG images. |
+
+**Web and lookup**
+
+| Tool | What it does |
+|---|---|
+| Web Media Sniffer | Find the videos, audio and images on any web page. |
+| Link Resolver | Follow Safelinku, Move2Link, `.ink` and other short links to their destination. |
+| Username Checker | Check whether a handle is available on 20+ platforms. |
+| TikTok User Finder | Look up an account's creation date, HD avatar, numeric ID and public stats. |
+| Anime Scene Search | Identify the anime title, episode and scene from a screenshot. |
+| WhatsApp | Save contacts' profile photos and statuses. |
+
+Results from every tool are saved to the Gallery.
 
 AI models are not bundled with the app. Each model downloads the first time you use it.
 

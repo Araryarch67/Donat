@@ -137,6 +137,34 @@ pub fn save_history(h: &[HistoryEntry]) -> Result<()> {
     write_json(&history_path(), &h)
 }
 
+/// A user-made group of Gallery files. It only lists paths: files stay where they are.
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+pub struct Album {
+    pub name: String,
+    pub files: Vec<PathBuf>,
+}
+
+impl Album {
+    /// Adds paths not already in the album, keeping the order they were added; returns how many.
+    pub fn add(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> usize {
+        let before = self.files.len();
+        for p in paths {
+            if !self.files.contains(&p) {
+                self.files.push(p);
+            }
+        }
+        self.files.len() - before
+    }
+}
+
+pub fn load_albums() -> Vec<Album> {
+    read_json(&data_dir().join("albums.json"))
+}
+
+pub fn save_albums(a: &[Album]) -> Result<()> {
+    write_json(&data_dir().join("albums.json"), &a)
+}
+
 static HISTORY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn add_history(e: HistoryEntry) -> Result<()> {
@@ -223,6 +251,13 @@ pub fn check_pin(lock: &PinLock, pin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn album_add_skips_duplicates() {
+        let mut a = Album { name: "Trip".into(), files: vec!["a.jpg".into()] };
+        assert_eq!(a.add(["b.jpg".into(), "a.jpg".into(), "b.jpg".into()]), 1);
+        assert_eq!(a.files, vec![PathBuf::from("a.jpg"), PathBuf::from("b.jpg")]);
+    }
+
     #[test]
     fn pin_roundtrip() {
         let l = make_pin("1234", "all");

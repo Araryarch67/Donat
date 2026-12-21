@@ -37,6 +37,14 @@ pub struct LibraryState {
     pin_error: bool,
     stale: bool,
     drawn_frame: u64,
+    albums: Option<Vec<store::Album>>,
+    /// Album being viewed; None = all files.
+    album: Option<usize>,
+    /// Name dialog: (text, album being renamed; None = new album).
+    album_name: Option<(String, Option<usize>)>,
+    /// Files waiting for the album picker or for a new album to be created.
+    pending: Vec<PathBuf>,
+    pick_album: bool,
 }
 
 impl LibraryState {
@@ -156,6 +164,8 @@ pub fn gallery(app: &mut App, ui: &mut Ui) {
     let hint = app.tr.t("gallery-search-placeholder", "Search files...");
     w::input(ui, &th, &mut app.library.search, &hint);
     ui.add_space(8.0);
+    album_bar(app, ui);
+    ui.add_space(8.0);
     let labels: Vec<String> = FILTERS.iter().map(|(k, d, _)| app.tr.t(k, d)).collect();
     if let Some(i) = w::segmented(ui, &th, &labels, app.library.filter, true) {
         app.library.filter = i;
@@ -172,8 +182,11 @@ pub fn gallery(app: &mut App, ui: &mut Ui) {
     };
     let q = app.library.search.to_lowercase();
     let kind = FILTERS[app.library.filter].2;
+    // shortcut: albums store full paths, so changing the download folder empties them; re-link if users ask.
+    let in_album: Option<Vec<PathBuf>> = app.library.album.and_then(|i| albums(app).get(i)).map(|a| a.files.clone());
     let mut list: Vec<FileEntry> = files
         .into_iter()
+        .filter(|f| in_album.as_ref().is_none_or(|a| a.contains(&f.path)))
         .filter(|f| kind.is_empty() || f.kind == kind)
         .filter(|f| q.is_empty() || f.path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_lowercase().contains(&q)))
         .collect();
@@ -198,6 +211,20 @@ pub fn gallery(app: &mut App, ui: &mut Ui) {
                     app.library.selected = list.iter().map(|f| f.path.clone()).collect();
                 }
                 let n = app.library.selected.len();
+                if n > 0 {
+                    if let Some(i) = app.library.album {
+                        if w::outlined(ui, &th, &format!("Remove {n} from album")).clicked() {
+                            let sel = std::mem::take(&mut app.library.selected);
+                            albums(app)[i].files.retain(|p| !sel.contains(p));
+                            save_albums(app);
+                            app.library.select = false;
+                        }
+                    }
+                    if w::outlined(ui, &th, "Add to album").clicked() {
+                        app.library.pending = app.library.selected.iter().cloned().collect();
+                        app.library.pick_album = true;
+                    }
+                }
                 if n > 0
                     && w::chamfer_button(ui, &th, RichText::new(format!("Delete {n}")).family(super::medium()).color(th.error), th.error.gamma_multiply(0.12), th.error, egui::Stroke::NONE, 0.0)
                         .clicked()
@@ -228,7 +255,12 @@ pub fn gallery(app: &mut App, ui: &mut Ui) {
 
     if list.is_empty() {
         let filtered = app.library.filter != 0 || !app.library.search.is_empty();
-        if filtered {
+        if app.library.album.is_some() && !filtered {
+            w::empty_state(ui, &th, "This album is empty.", "Select files in All files, then choose Add to album.");
+            if w::tonal(ui, &th, "Show all files").clicked() {
+                app.library.album = None;
+            }
+        } else if filtered {
             w::empty_state(ui, &th, "Nothing matches.", "No files fit this filter or search.");
             if w::tonal(ui, &th, "Clear filters").clicked() {
                 app.library.filter = 0;
@@ -247,6 +279,8 @@ pub fn gallery(app: &mut App, ui: &mut Ui) {
         }
     }
 
+    let album_names: Vec<String> = albums(app).iter().map(|a| a.name.clone()).collect();
+    let mut menu_add: Option<(Option<usize>, PathBuf)> = None;
     let width = ui.available_width();
     let cols = ((width / 170.0).floor() as usize).clamp(2, 5);
     let gap = 8.0;
@@ -324,10 +358,30 @@ pub fn gallery(app: &mut App, ui: &mut Ui) {
                 if ui.button("Copy path").clicked() {
                     w::clipboard_set(&src);
                 }
+                ui.menu_button("Add to album", |ui| {
+                    for (i, name) in album_names.iter().enumerate() {
+                        if ui.button(name).clicked() {
+                            menu_add = Some((Some(i), f.path.clone()));
+                        }
+                    }
+                    if ui.button("New album…").clicked() {
+                        menu_add = Some((None, f.path.clone()));
+                    }
+                });
             });
         }
         ui.add_space(gap);
     }
+
+    match menu_add {
+        Some((Some(i), p)) => add_to_album(app, i, vec![p]),
+        Some((None, p)) => {
+            app.library.pending = vec![p];
+            app.library.album_name = Some((String::new(), None));
+        }
+        None => {}
+    }
+    album_dialogs(app, &ctx);
 
     if app.library.confirm_delete {
         let n = app.library.selected.len();
@@ -357,6 +411,160 @@ pub fn gallery(app: &mut App, ui: &mut Ui) {
                 app.library.files = None;
                 app.toast(if fails == 0 { format!("Deleted {n} files") } else { format!("{fails} files could not be deleted") }, fails > 0);
             }
+        }
+    }
+}
+
+fn albums(app: &mut App) -> &mut Vec<store::Album> {
+    app.library.albums.get_or_insert_with(store::load_albums)
+}
+
+fn save_albums(app: &mut App) {
+    if let Err(e) = store::save_albums(albums(app)) {
+        app.toast(format!("Couldn't save albums: {e}"), true);
+    }
+}
+
+fn add_to_album(app: &mut App, i: usize, paths: Vec<PathBuf>) {
+    let n = albums(app)[i].add(paths);
+    let name = albums(app)[i].name.clone();
+    save_albums(app);
+    app.library.select = false;
+    app.library.selected.clear();
+    app.toast(if n == 0 { format!("Already in {name}") } else { format!("Added {n} to {name}") }, false);
+}
+
+/// "All files", one chip per album (right-click to rename or delete), and "New album".
+fn album_bar(app: &mut App, ui: &mut Ui) {
+    let th = app.theme;
+    let chips: Vec<(String, usize)> = albums(app).iter().map(|a| (a.name.clone(), a.files.len())).collect();
+    if app.library.album.is_some_and(|i| i >= chips.len()) {
+        app.library.album = None;
+    }
+    let mut delete = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if w::chip(ui, &th, "All files", app.library.album.is_none()).clicked() {
+            app.library.album = None;
+        }
+        for (i, (name, n)) in chips.iter().enumerate() {
+            let r = w::chip(ui, &th, &format!("{name}  {n}"), app.library.album == Some(i)).on_hover_text("Right-click to rename or delete");
+            if r.clicked() {
+                app.library.album = Some(i);
+            }
+            r.context_menu(|ui| {
+                if ui.button("Rename").clicked() {
+                    app.library.album_name = Some((name.clone(), Some(i)));
+                }
+                if ui.button("Delete album (keeps files)").clicked() {
+                    delete = Some(i);
+                }
+            });
+        }
+        let job = w::icon_label(ICON_ADD, "New album", th.text2);
+        if ui.add(egui::Button::new(job).frame(false).min_size(Vec2::new(0.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            app.library.pending.clear();
+            app.library.album_name = Some((String::new(), None));
+        }
+    });
+    if let Some(i) = delete {
+        let a = albums(app).remove(i);
+        save_albums(app);
+        app.library.album = None;
+        app.toast(format!("Deleted album {}. Its files are still in the Gallery.", a.name), false);
+    }
+}
+
+/// Album name dialog (new or rename) and the "Add to album" picker.
+fn album_dialogs(app: &mut App, ctx: &egui::Context) {
+    let th = app.theme;
+    let frame = egui::Frame::new().fill(th.surface).stroke(egui::Stroke::new(1.0, th.outline)).inner_margin(Margin::same(24));
+    if let Some((mut text, rename)) = app.library.album_name.take() {
+        let mut done = None;
+        let r = egui::Modal::new(egui::Id::unique("album_name")).frame(frame).show(ctx, |ui| {
+            ui.set_width(ctx.content_rect().width().min(420.0) - 48.0);
+            ui.label(RichText::new(if rename.is_some() { "Rename album" } else { "New album" }).size(24.0).family(super::display()));
+            ui.add_space(8.0);
+            let resp = w::input(ui, &th, &mut text, "Album name");
+            resp.request_focus();
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if w::outlined(ui, &th, "Cancel").clicked() {
+                    done = Some(false);
+                }
+                if (w::primary(ui, &th, if rename.is_some() { "Rename" } else { "Create" }).clicked() || enter) && !text.trim().is_empty() {
+                    done = Some(true);
+                }
+            });
+        });
+        match done {
+            Some(true) => {
+                let name = text.trim().to_string();
+                match rename {
+                    Some(i) => {
+                        albums(app)[i].name = name;
+                        save_albums(app);
+                    }
+                    None => {
+                        albums(app).push(store::Album { name, files: vec![] });
+                        let i = albums(app).len() - 1;
+                        let pending = std::mem::take(&mut app.library.pending);
+                        if pending.is_empty() {
+                            save_albums(app);
+                            app.library.album = Some(i);
+                        } else {
+                            add_to_album(app, i, pending);
+                        }
+                    }
+                }
+            }
+            Some(false) => app.library.pending.clear(),
+            None if r.should_close() => app.library.pending.clear(),
+            None => app.library.album_name = Some((text, rename)),
+        }
+    }
+    if app.library.pick_album {
+        let names: Vec<(String, usize)> = albums(app).iter().map(|a| (a.name.clone(), a.files.len())).collect();
+        let n = app.library.pending.len();
+        let mut pick = None;
+        let mut close = false;
+        let r = egui::Modal::new(egui::Id::unique("album_pick")).frame(frame).show(ctx, |ui| {
+            ui.set_width(ctx.content_rect().width().min(420.0) - 48.0);
+            ui.label(RichText::new(format!("Add {n} to album")).size(24.0).family(super::display()));
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for (i, (name, count)) in names.iter().enumerate() {
+                    let job = w::icon_label(ICON_PHOTO_LIBRARY, &format!("{name}  ·  {count}"), th.text);
+                    if ui.add(egui::Button::new(job).frame(false).min_size(Vec2::new(ui.available_width(), 40.0))).clicked() {
+                        pick = Some(Some(i));
+                    }
+                }
+                let job = w::icon_label(ICON_ADD, "New album…", th.text2);
+                if ui.add(egui::Button::new(job).frame(false).min_size(Vec2::new(ui.available_width(), 40.0))).clicked() {
+                    pick = Some(None);
+                }
+            });
+            ui.add_space(8.0);
+            if w::outlined(ui, &th, "Cancel").clicked() {
+                close = true;
+            }
+        });
+        match pick {
+            Some(Some(i)) => {
+                app.library.pick_album = false;
+                let pending = std::mem::take(&mut app.library.pending);
+                add_to_album(app, i, pending);
+            }
+            Some(None) => {
+                app.library.pick_album = false;
+                app.library.album_name = Some((String::new(), None));
+            }
+            None if close || r.should_close() => {
+                app.library.pick_album = false;
+                app.library.pending.clear();
+            }
+            None => {}
         }
     }
 }

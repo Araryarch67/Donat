@@ -28,6 +28,9 @@ jobs:
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
       - name: Build
+        # One deployment target for Rust and C code alike; a lower Rust default leaves ___chkstk_darwin unresolved.
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         run: cargo build --release --bin donat-gui --target aarch64-apple-ios
       - name: Package unsigned IPA
         # No signing identity in CI: the .ipa is for sideloading (AltStore, Sideloadly), which signs it on install.

@@ -1,8 +1,7 @@
 name: Linux
 
 on:
-  push:
-    tags: ["v*"]
+  # Started by release.yml for each new tag, or by hand.
   workflow_dispatch:
     inputs:
       tag:

@@ -1,0 +1,26 @@
+name: Release
+
+# A tag starts every platform build through workflow_dispatch on main. Builds that run on main
+# save their Rust cache where every later release can read it; builds run on a tag ref could only
+# ever reuse caches from that same tag, so each release used to compile all 500+ crates again.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  actions: write
+  contents: write
+
+jobs:
+  start:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Create the release and start the platform builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Donat $TAG" --generate-notes || true
+          for wf in windows linux macos android ios; do
+            gh workflow run "$wf.yml" --repo "$GITHUB_REPOSITORY" --ref main -f tag="$TAG"
+          done

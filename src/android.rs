@@ -176,3 +176,55 @@ pub fn insets() -> Option<([f32; 4], f32)> {
     })
     .flatten()
 }
+
+static LOGIN: std::sync::OnceLock<jni::objects::GlobalRef> = std::sync::OnceLock::new();
+
+/// dev.donat.Login (android/java), loaded from the dex bundled in this library.
+fn login_class(env: &mut JNIEnv, act: &JObject) -> jni::errors::Result<jni::objects::GlobalRef> {
+    if let Some(c) = LOGIN.get() {
+        return Ok(c.clone());
+    }
+    // A direct ByteBuffer wants a writable pointer; this copy lives for the whole run, once.
+    let dex: &'static mut [u8] = Box::leak(include_bytes!("../android/classes.dex").to_vec().into_boxed_slice());
+    let buf = unsafe { env.new_direct_byte_buffer(dex.as_mut_ptr(), dex.len())? };
+    let parent = env.call_method(act, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+    let loader = env.new_object("dalvik/system/InMemoryDexClassLoader", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V", &[JValue::Object(&buf), JValue::Object(&parent)])?;
+    let name = env.new_string("dev.donat.Login")?;
+    let cls = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?;
+    let g = env.new_global_ref(cls)?;
+    Ok(LOGIN.get_or_init(|| g).clone())
+}
+
+/// Shows a sign-in page over Donat. False when it could not be opened.
+pub fn login_open(url: &str, title: &str) -> bool {
+    with_activity(|env, act| {
+        let c = login_class(env, act)?;
+        let (u, t) = (env.new_string(url)?, env.new_string(title)?);
+        env.call_static_method(<&jni::objects::JClass>::from(c.as_obj()), "open", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(act), JValue::Object(&u), JValue::Object(&t)])?;
+        Ok(())
+    })
+    .is_some()
+}
+
+/// 1 while the sign-in page is open, 2 once it was closed.
+pub fn login_state() -> i32 {
+    with_activity(|env, act| {
+        let c = login_class(env, act)?;
+        env.call_static_method(<&jni::objects::JClass>::from(c.as_obj()), "state", "()I", &[])?.i()
+    })
+    .unwrap_or(0)
+}
+
+/// The sign-in WebView's cookies for url, as "a=1; b=2".
+pub fn login_cookies(url: &str) -> Option<String> {
+    with_activity(|env, act| {
+        let c = login_class(env, act)?;
+        let u = env.new_string(url)?;
+        let s = env.call_static_method(<&jni::objects::JClass>::from(c.as_obj()), "cookies", "(Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&u)])?.l()?;
+        if s.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(env.get_string(&s.into())?.into()))
+    })
+    .flatten()
+}

@@ -29,7 +29,7 @@ impl SettingsState {
 }
 
 pub fn can_login() -> bool {
-    cfg!(not(any(target_os = "android", target_os = "ios")))
+    cfg!(not(target_os = "ios"))
 }
 
 pub fn start_login(app: &mut App, ctx: &egui::Context, p: Platform, start: Option<String>) {
@@ -39,7 +39,8 @@ pub fn start_login(app: &mut App, ctx: &egui::Context, p: Platform, start: Optio
     }
     app.settings.login = Some((p, Task::spawn(ctx, move || crate::cookies::login(p, start.as_deref()).map_err(|e| format!("{e:#}")))));
     if can_login() {
-        app.toast(format!("Log in to {} in the new window, then close it.", p.name()), false);
+        let how = if cfg!(target_os = "android") { "then tap Done" } else { "then close the window" };
+        app.toast(format!("Log in to {}, {how}.", p.name()), false);
     }
 }
 

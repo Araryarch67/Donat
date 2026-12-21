@@ -237,7 +237,34 @@ pub fn login(p: Platform, start: Option<&str>) -> Result<usize> {
     {
         crate::webview_login::spawn_and_wait(p, start)
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    {
+        use crate::android;
+        if !android::login_open(start.unwrap_or(login_url(p)), &format!("{} · tap Done once signed in", p.name())) {
+            return Err(anyhow::anyhow!("Could not open the {} sign-in page.", p.name()));
+        }
+        while android::login_state() == 1 {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        // Android only hands out cookies per address, so ask for the bare and www hosts of each domain.
+        let mut all: Vec<Cookie> = vec![];
+        for d in domains(p) {
+            for host in [d.to_string(), format!("www.{d}")] {
+                for kv in android::login_cookies(&format!("https://{host}/")).unwrap_or_default().split("; ") {
+                    let Some((name, value)) = kv.split_once('=') else { continue };
+                    let domain = format!(".{d}");
+                    if !all.iter().any(|c| c.name == name && c.domain == domain) {
+                        all.push(Cookie { name: name.into(), value: value.into(), domain });
+                    }
+                }
+            }
+        }
+        if all.is_empty() {
+            return Err(anyhow::anyhow!("No {} cookies found. Did the login finish?", p.name()));
+        }
+        save(p, all)
+    }
+    #[cfg(target_os = "ios")]
     {
         let _ = start;
         Err(anyhow::anyhow!("WebView login is not available on this device. Import {} cookies instead.", p.name()))

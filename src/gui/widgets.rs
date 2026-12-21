@@ -3,7 +3,6 @@
 
 use eframe::egui::{self, Color32, Margin, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, Vec2};
 use egui_material_icons::MaterialIcon;
-use std::path::PathBuf;
 
 use super::Theme;
 use crate::platform::Platform;
@@ -446,38 +445,6 @@ pub fn clipboard_set(s: &str) {
 #[cfg(target_os = "ios")]
 pub fn clipboard_set(_s: &str) {}
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn pick_file(filters: &[(&str, &[&str])]) -> Option<PathBuf> {
-    let mut d = rfd::FileDialog::new();
-    for (n, e) in filters {
-        d = d.add_filter(*n, e);
-    }
-    d.pick_file()
-}
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn pick_files(filters: &[(&str, &[&str])]) -> Vec<PathBuf> {
-    let mut d = rfd::FileDialog::new();
-    for (n, e) in filters {
-        d = d.add_filter(*n, e);
-    }
-    d.pick_files().unwrap_or_default()
-}
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn pick_folder() -> Option<PathBuf> {
-    rfd::FileDialog::new().pick_folder()
-}
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn pick_file(_f: &[(&str, &[&str])]) -> Option<PathBuf> {
-    None
-}
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn pick_files(_f: &[(&str, &[&str])]) -> Vec<PathBuf> {
-    vec![]
-}
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn pick_folder() -> Option<PathBuf> {
-    None
-}
 
 pub fn open_path(p: &std::path::Path) -> Result<(), String> {
     open::that(p).map_err(|e| e.to_string())

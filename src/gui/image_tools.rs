@@ -171,14 +171,17 @@ pub fn show(app: &mut App, ui: &mut Ui, kind: Kind) {
     let mut chosen = pick_image(ui);
     ui.horizontal(|ui| {
         if w::tonal_icon(ui, &th, ICON_FOLDER_OPEN, label).clicked() {
-            chosen = w::pick_file(&[("Images", IMAGES)]);
+            app.picker.request("image_source", super::picker::Mode::File, IMAGES);
         }
         if let Some(src) = &app.image.src {
             ui.label(RichText::new(src.file_name().and_then(|n| n.to_str()).unwrap_or("")).size(12.5).color(th.text2));
-        } else {
+        } else if !cfg!(any(target_os = "android", target_os = "ios")) {
             ui.label(RichText::new("or drop it here").size(12.5).color(th.text2));
         }
     });
+    if let Some(p) = app.picker.take("image_source").and_then(|v| v.into_iter().next()) {
+        chosen = Some(p);
+    }
     if let Some(p) = chosen {
         if kind == Kind::Twibbon && app.image.layer.img.is_some() && app.image.photo.is_none() {
             // Second drop on a twibbon is the photo.
@@ -385,9 +388,10 @@ fn twibbon_controls(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         let label = if app.image.photo.is_some() { "Change photo" } else { "Add photo" };
         if w::primary_icon(ui, &th, ICON_ADD_PHOTO_ALTERNATE, label).clicked() {
-            if let Some(p) = w::pick_file(&[("Images", IMAGES)]) {
-                load_photo(app, &p);
-            }
+            app.picker.request("twibbon_photo", super::picker::Mode::File, IMAGES);
+        }
+        if let Some(p) = app.picker.take("twibbon_photo").and_then(|v| v.into_iter().next()) {
+            load_photo(app, &p);
         }
         if app.image.photo.is_some() {
             ui.add_space(12.0);

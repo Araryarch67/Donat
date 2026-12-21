@@ -215,10 +215,14 @@ fn file_picker(app: &mut App, ui: &mut Ui, exts: &[&str], multi: bool) {
     ui.horizontal(|ui| {
         let label = if multi { "Choose files" } else { "Choose file" };
         if w::tonal_icon(ui, &th, ICON_FOLDER_OPEN, label).clicked() {
+            let mode = if multi { super::picker::Mode::Files } else { super::picker::Mode::File };
+            app.picker.request("tool_files", mode, exts);
+        }
+        if let Some(got) = app.picker.take("tool_files") {
             if multi {
-                app.tools.files.extend(w::pick_files(&[("Files", exts)]));
-            } else if let Some(f) = w::pick_file(&[("Files", exts)]) {
-                app.tools.files = vec![f];
+                app.tools.files.extend(got);
+            } else {
+                app.tools.files = got;
             }
             app.tools.out = None;
         }

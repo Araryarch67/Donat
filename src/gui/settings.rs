@@ -111,11 +111,12 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     w::card(ui, &th, |ui| {
         w::row(ui, &th, &t("label-custom-directory", "Target Directory"), &app.cfg.download_dir.display().to_string(), |ui| {
             if w::tonal(ui, &th, "Change").clicked() {
-                if let Some(d) = w::pick_folder() {
-                    app.cfg.download_dir = d;
-                    app.library.reset();
-                    save = true;
-                }
+                app.picker.request("download_dir", super::picker::Mode::Folder, &[]);
+            }
+            if let Some(d) = app.picker.take("download_dir").and_then(|v| v.into_iter().next()) {
+                app.cfg.download_dir = d;
+                app.library.reset();
+                save = true;
             }
         });
         ui.separator();
@@ -421,9 +422,10 @@ fn import_dialog(app: &mut App, ctx: &egui::Context) {
                 close = true;
             }
             if w::tonal(ui, &th, "From file…").clicked() {
-                if let Some(f) = w::pick_file(&[("Cookies", &["txt", "json"])]) {
-                    app.settings.import_text = std::fs::read_to_string(f).unwrap_or_default();
-                }
+                app.picker.request("cookie_file", super::picker::Mode::File, &["txt", "json"]);
+            }
+            if let Some(f) = app.picker.take("cookie_file").and_then(|v| v.into_iter().next()) {
+                app.settings.import_text = std::fs::read_to_string(f).unwrap_or_default();
             }
             if w::primary(ui, &th, "Import").clicked() {
                 let cks = crate::cookies::parse_import(p, &app.settings.import_text);

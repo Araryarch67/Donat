@@ -3,6 +3,7 @@
 //! Styled with Material 3 tokens (shapes, tonal surfaces, switches) on the app palettes.
 
 mod details;
+pub(crate) mod picker;
 mod downloads;
 mod update;
 pub(crate) mod feed;
@@ -386,6 +387,7 @@ pub struct App {
     pub update: update::UpdateState,
     pub details: details::DetailsState,
     pub safe: SafeArea,
+    pub picker: picker::PickerState,
     pub settings: settings::SettingsState,
     /// PIN accepted this session.
     pub unlocked: bool,
@@ -422,6 +424,7 @@ impl App {
             update: Default::default(),
             details: Default::default(),
             safe: Default::default(),
+            picker: Default::default(),
             settings: Default::default(),
             unlocked: false,
             last_clip_check: Instant::now() - Duration::from_secs(10),
@@ -654,7 +657,8 @@ impl App {
     /// Back button or gesture (Android) and the mouse back button: close the top-most overlay,
     /// then return to Home; from Home, Android sends the app to the background.
     fn back(&mut self) {
-        let closed = self.details.open.take().is_some()
+        let closed = self.picker.back()
+            || self.details.open.take().is_some()
             || self.library.back()
             || self.home.back()
             || self.feed.back()
@@ -1100,6 +1104,7 @@ impl App {
         if CUSTOM_TITLEBAR {
             self.resize_edges(&ctx);
         }
+        picker::show(self, &ctx);
         self.splash(&ctx);
         // Android: what egui copies (text selections, Copy buttons) goes to the system clipboard.
         #[cfg(target_os = "android")]

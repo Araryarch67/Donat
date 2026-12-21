@@ -1,0 +1,818 @@
+//! Donat desktop/mobile GUI (egui): big title header with
+//! settings/history buttons, media-link card with Paste + Analyze, bottom navigation.
+//! Styled with Material 3 tokens (shapes, tonal surfaces, switches) on the app palettes.
+
+mod feed;
+mod home;
+mod i18n;
+mod image_tools;
+mod jobs;
+mod library;
+mod player;
+pub mod palette;
+mod settings;
+mod thumbs;
+mod tools_page;
+mod widgets;
+
+use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Margin, Stroke, Vec2};
+use egui_material_icons::icons::*;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::store::Config;
+pub use i18n::I18n;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Home,
+    Profiles,
+    Gallery,
+    Tools,
+    History,
+    Settings,
+}
+
+/// Result slot filled by a background thread.
+pub struct Task<T>(Arc<Mutex<Option<T>>>);
+
+impl<T: Send + 'static> Task<T> {
+    pub fn spawn(ctx: &egui::Context, f: impl FnOnce() -> T + Send + 'static) -> Self {
+        let slot = Arc::new(Mutex::new(None));
+        let (s, c) = (slot.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let v = f();
+            *s.lock().unwrap() = Some(v);
+            c.request_repaint();
+        });
+        Task(slot)
+    }
+    pub fn take(&self) -> Option<T> {
+        self.0.lock().unwrap().take()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub bg: Color32,
+    pub surface: Color32,
+    pub surface_high: Color32,
+    pub primary: Color32,
+    pub primary_container: Color32,
+    pub on_primary_container: Color32,
+    pub on_primary: Color32,
+    pub text: Color32,
+    pub text2: Color32,
+    pub outline: Color32,
+    pub error: Color32,
+    pub success: Color32,
+    pub link: Color32,
+    pub dark: bool,
+}
+
+// Design-system tokens.
+pub const TYPE_DISPLAY: f32 = 30.0;
+pub const TYPE_HEADING: f32 = 18.0;
+pub const TYPE_BODY: f32 = 14.5;
+// Square everywhere; chamfers come from `widgets::chamfer`.
+pub const R_SM: u8 = 0;
+pub const R_MD: u8 = 0;
+/// Below this width the layout is single-column.
+pub const BREAKPOINT: f32 = 569.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    Phone,
+    Tablet,
+    Desktop,
+}
+
+/// Window class by width: desktop gets a sidebar, tablet a roomier column, phone the dock.
+pub fn form(ctx: &egui::Context) -> Form {
+    match ctx.content_rect().width() {
+        w if w >= 960.0 => Form::Desktop,
+        w if w >= 600.0 => Form::Tablet,
+        _ => Form::Phone,
+    }
+}
+
+fn c(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+impl Theme {
+    pub fn from_cfg(cfg: &Config) -> Self {
+        let (_, light, dark) = palette::PALETTES.iter().find(|p| p.0 == cfg.palette).unwrap_or(&palette::PALETTES[0]);
+        let p = if cfg.dark { dark } else { light };
+        let text = c(p.text);
+        Theme {
+            bg: c(p.bg),
+            surface: c(p.surface),
+            surface_high: c(p.surface_high),
+            primary: c(p.primary),
+            primary_container: c(p.primary_container),
+            on_primary_container: c(p.on_primary_container),
+            on_primary: c(p.on_primary),
+            text,
+            text2: c(p.text2),
+            // Hairline: borders whisper, content speaks.
+            outline: text.gamma_multiply(if cfg.dark { 0.16 } else { 0.18 }),
+            // The design system has no semantic colours; these are M3's error/success tones.
+            error: if cfg.dark { c(0xf2b8b5) } else { c(0xb3261e) },
+            success: if cfg.dark { c(0x6dd58c) } else { c(0x146c2e) },
+            link: c(p.link),
+            dark: cfg.dark,
+        }
+    }
+
+    /// The one elevation level, only for things that float (dock, popups, toasts).
+    /// Cards stay flat with a hairline.
+    pub fn shadow(&self) -> egui::epaint::Shadow {
+        egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(if self.dark { 120 } else { 30 }) }
+    }
+
+    pub fn apply(&self, ctx: &egui::Context) {
+        let mut v = if self.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+        v.panel_fill = self.bg;
+        v.window_fill = self.surface;
+        v.extreme_bg_color = self.surface_high;
+        v.faint_bg_color = self.surface;
+        v.override_text_color = Some(self.text);
+        // Hint text uses the contrast-checked secondary colour, not egui's faded default.
+        v.weak_text_color = Some(self.text2);
+        // The accent is reserved for links.
+        v.hyperlink_color = self.link;
+        v.selection.bg_fill = self.primary.gamma_multiply(0.35);
+        v.selection.stroke = Stroke::new(1.0, self.primary);
+        v.window_corner_radius = CornerRadius::same(R_MD);
+        v.menu_corner_radius = CornerRadius::same(R_SM);
+        v.window_stroke = Stroke::new(1.0, self.outline);
+        v.window_shadow = self.shadow();
+        v.popup_shadow = v.window_shadow;
+        v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.5 };
+        for (w, fill) in [
+            (&mut v.widgets.noninteractive, self.surface),
+            (&mut v.widgets.inactive, self.surface_high),
+            (&mut v.widgets.hovered, self.primary_container),
+            (&mut v.widgets.active, self.primary_container),
+            (&mut v.widgets.open, self.surface_high),
+        ] {
+            w.bg_fill = fill;
+            w.weak_bg_fill = fill;
+            w.corner_radius = CornerRadius::same(R_SM);
+            w.bg_stroke = Stroke::NONE;
+            w.fg_stroke = Stroke::new(1.5, self.text);
+            w.expansion = 0.0;
+        }
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.outline);
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text);
+        v.widgets.hovered.fg_stroke = Stroke::new(1.5, self.on_primary_container);
+        v.widgets.active.fg_stroke = Stroke::new(1.5, self.on_primary_container);
+        ctx.set_visuals(v);
+        ctx.global_style_mut(|s| {
+            // 4px grid: 8 between items, 44px touch rows.
+            s.spacing.item_spacing = Vec2::new(8.0, 8.0);
+            s.spacing.button_padding = Vec2::new(16.0, 10.0);
+            s.spacing.interact_size = Vec2::new(44.0, 44.0);
+            s.spacing.scroll = egui::style::ScrollStyle::floating();
+            s.spacing.scroll.bar_width = 6.0;
+            s.animation_time = 0.22;
+            use egui::{FontId, TextStyle};
+            s.text_styles.insert(TextStyle::Heading, FontId::new(TYPE_HEADING, medium()));
+            s.text_styles.insert(TextStyle::Body, FontId::proportional(TYPE_BODY));
+            s.text_styles.insert(TextStyle::Button, FontId::proportional(TYPE_BODY));
+            s.text_styles.insert(TextStyle::Small, FontId::proportional(12.0));
+        });
+    }
+}
+
+/// Semibold (600) for headings, labels and buttons.
+pub fn medium() -> FontFamily {
+    FontFamily::Name("medium".into())
+}
+
+/// Bold for display titles.
+pub fn display() -> FontFamily {
+    FontFamily::Name("display".into())
+}
+
+fn first_existing(paths: &[String]) -> Option<Vec<u8>> {
+    paths.iter().find_map(|p| std::fs::read(p).ok())
+}
+
+/// Type stack: Inter wherever it is installed, else the platform's own UI face
+/// (Segoe UI on Windows, Roboto on Android/Linux), then Arial; CJK, Korean,
+/// Devanagari and Arabic system fonts as fallbacks.
+fn install_fonts(ctx: &egui::Context) {
+    let mut defs = FontDefinitions::default();
+    let home = dirs::home_dir().unwrap_or_default().display().to_string();
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let font_dirs: Vec<String> = if cfg!(windows) {
+        vec![format!("{local}\\Microsoft\\Windows\\Fonts"), "C:\\Windows\\Fonts".into()]
+    } else if cfg!(target_os = "macos") {
+        vec!["/Library/Fonts".into(), format!("{home}/Library/Fonts")]
+    } else if cfg!(target_os = "android") {
+        vec!["/system/fonts".into()]
+    } else {
+        vec![
+            format!("{home}/.local/share/fonts"),
+            "/usr/share/fonts/opentype/inter".into(),
+            "/usr/share/fonts/truetype/inter".into(),
+            "/usr/share/fonts/inter".into(),
+            "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF".into(),
+            "/usr/share/fonts/truetype/roboto".into(),
+            "/usr/share/fonts/roboto".into(),
+        ]
+    };
+    let with =
+        |files: &[&str], fallbacks: &[&str]| -> Vec<String> { files.iter().flat_map(|f| font_dirs.iter().map(move |d| format!("{d}/{f}"))).chain(fallbacks.iter().map(|s| s.to_string())).collect() };
+    // Space Grotesk (SIL OFL) is bundled so every platform gets the same type.
+    let regular = Some(include_bytes!("../../assets/fonts/SpaceGrotesk-Regular.ttf").to_vec());
+    let medium_font = Some(include_bytes!("../../assets/fonts/SpaceGrotesk-Medium.ttf").to_vec());
+    let bold_font = Some(include_bytes!("../../assets/fonts/SpaceGrotesk-Bold.ttf").to_vec());
+    let mono_font = first_existing(&with(
+        &["CascadiaMono.ttf", "JetBrainsMono-Regular.ttf", "consola.ttf", "DejaVuSansMono.ttf", "RobotoMono-Regular.ttf"],
+        &["/System/Library/Fonts/SFNSMono.ttf", "/System/Library/Fonts/Menlo.ttc", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/system/fonts/DroidSansMono.ttf"],
+    ));
+    let fallbacks: &[&str] = if cfg!(windows) {
+        &[
+            "C:\\Windows\\Fonts\\msyh.ttc",
+            "C:\\Windows\\Fonts\\YuGothM.ttc",
+            "C:\\Windows\\Fonts\\malgun.ttf",
+            "C:\\Windows\\Fonts\\Nirmala.ttc",
+            "C:\\Windows\\Fonts\\segoeui.ttf",
+            "C:\\Windows\\Fonts\\seguisym.ttf",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+            "/System/Library/Fonts/Supplemental/Devanagari Sangam MN.ttc",
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        ]
+    } else if cfg!(target_os = "android") {
+        &["/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansDevanagari-Regular.otf", "/system/fonts/NotoNaskhArabic-Regular.ttf"]
+    } else {
+        &[
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+    };
+    let mut fb = vec![];
+    for (i, path) in fallbacks.iter().enumerate() {
+        if let Ok(bytes) = std::fs::read(path) {
+            let name = format!("fb{i}");
+            defs.font_data.insert(name.clone(), Arc::new(FontData::from_owned(bytes)));
+            fb.push(name);
+        }
+    }
+    let base = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut prop = vec![];
+    if let Some(b) = regular {
+        defs.font_data.insert("ui".into(), Arc::new(FontData::from_owned(b)));
+        prop.push("ui".to_string());
+    }
+    prop.extend(base);
+    prop.extend(fb.iter().cloned());
+    let mut med = vec![];
+    if let Some(b) = medium_font {
+        defs.font_data.insert("ui-medium".into(), Arc::new(FontData::from_owned(b)));
+        med.push("ui-medium".to_string());
+    }
+    med.extend(prop.iter().cloned());
+    defs.families.insert(FontFamily::Proportional, prop);
+    let mut bold = vec![];
+    if let Some(b) = bold_font {
+        defs.font_data.insert("ui-bold".into(), Arc::new(FontData::from_owned(b)));
+        bold.push("ui-bold".to_string());
+    }
+    bold.extend(med.iter().cloned());
+    defs.families.insert(medium(), med);
+    defs.families.insert(display(), bold);
+    let mono = defs.families.entry(FontFamily::Monospace).or_default();
+    if let Some(b) = mono_font {
+        mono.insert(0, "ui-mono".to_string());
+        defs.font_data.insert("ui-mono".into(), Arc::new(FontData::from_owned(b)));
+    }
+    defs.families.entry(FontFamily::Monospace).or_default().extend(fb);
+    ctx.set_fonts(defs);
+    egui_material_icons::initialize(ctx);
+    egui_extras::install_image_loaders(ctx);
+}
+
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    pub at: Instant,
+}
+
+pub struct App {
+    pub page: Page,
+    pub cfg: Config,
+    pub theme: Theme,
+    pub tr: std::rc::Rc<I18n>,
+    pub thumbs: thumbs::Thumbs,
+    pub jobs: jobs::Jobs,
+    pub toasts: Vec<Toast>,
+    pub home: home::HomeState,
+    pub feed: feed::FeedState,
+    pub library: library::LibraryState,
+    pub tools: tools_page::ToolsState,
+    pub image: image_tools::ImageState,
+    pub settings: settings::SettingsState,
+    /// PIN accepted this session.
+    pub unlocked: bool,
+    last_clip_check: Instant,
+    frames: u64,
+    shot_at: Option<Instant>,
+    /// Page shown and when it was entered, for the enter transition.
+    entered: (Page, Instant),
+    applied: (bool, String),
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext) -> Self {
+        let cfg = Config::load();
+        cfg.apply_net();
+        install_fonts(&cc.egui_ctx);
+        let theme = Theme::from_cfg(&cfg);
+        theme.apply(&cc.egui_ctx);
+        let tr = std::rc::Rc::new(I18n::new(&cfg.language));
+        App {
+            page: Page::Home,
+            thumbs: thumbs::Thumbs::new(&cc.egui_ctx),
+            jobs: jobs::Jobs::default(),
+            toasts: vec![],
+            home: Default::default(),
+            feed: Default::default(),
+            library: Default::default(),
+            tools: Default::default(),
+            image: Default::default(),
+            settings: Default::default(),
+            unlocked: false,
+            last_clip_check: Instant::now() - Duration::from_secs(10),
+            frames: 0,
+            shot_at: None,
+            entered: (Page::Home, Instant::now()),
+            applied: (cfg.dark, cfg.palette.clone()),
+            theme,
+            tr,
+            cfg,
+        }
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, error: bool) {
+        self.toasts.push(Toast { text: text.into(), error, at: Instant::now() });
+    }
+
+    pub fn save_cfg(&mut self) {
+        if let Err(e) = self.cfg.save() {
+            self.toast(format!("Could not save settings: {e}"), true);
+        }
+        self.cfg.apply_net();
+    }
+
+    pub fn t(&self, key: &str, default: &str) -> String {
+        self.tr.t(key, default)
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme;
+        let form = form(ui.ctx());
+        // Top bar (wordmark, status, settings) lives in the sidebar on desktop.
+        if form != Form::Desktop {
+        ui.horizontal(|ui| {
+            // Wordmark only: the name, set in the display serif.
+            let resp = ui.add(egui::Label::new(egui::RichText::new("Donat").size(22.0).family(display()).color(th.text)).sense(egui::Sense::click()));
+            widgets::a11y(ui, &th, &resp, egui::Role::Link, "Donat home", None, 0.0);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.page = Page::Home;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::icon_btn(ui, &th, ICON_SETTINGS, &self.t("nav-settings", "Settings")).clicked() {
+                    self.page = Page::Settings;
+                }
+                let active = self.jobs.active();
+                if active > 0 {
+                    let tip = format!("{active} download(s) running. Open Home to see them.");
+                    let r = ui.add(egui::Label::new(egui::RichText::new(format!("{active} downloading")).size(13.0).color(th.text2)).sense(egui::Sense::click()));
+                    ui.add(egui::Spinner::new().size(12.0).color(th.text2));
+                    if r.on_hover_text(&tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.page = Page::Home;
+                    }
+                }
+            });
+        });
+        }
+        ui.add_space(if form == Form::Desktop { 40.0 } else { 28.0 });
+        let (title, sub) = match self.page {
+            Page::Home => (self.t("home-subtitle", "Save anything, from anywhere."), format!("Paste a link from any of {} platforms.", crate::platform::ALL.len())),
+            Page::Profiles => ("Profiles".into(), "Browse a profile, download what they posted.".into()),
+            Page::Gallery => (self.t("nav-gallery", "Gallery"), self.t("gallery-desc", "Media saved in your Donat folders")),
+            Page::Tools => (self.t("nav-tools", "Tools"), self.t("tools-desc", "Handy media utilities")),
+            Page::History => (self.t("nav-history", "History"), self.t("history-desc", "Your recent downloads")),
+            Page::Settings => (self.t("nav-settings", "Settings"), self.t("settings-desc", "Configure your experience")),
+        };
+        let size = match (form, self.page == Page::Home) {
+            (Form::Desktop, true) => 72.0,
+            (Form::Desktop, false) => 56.0,
+            (Form::Tablet, true) => 60.0,
+            (Form::Tablet, false) => 48.0,
+            (Form::Phone, true) => 48.0,
+            (Form::Phone, false) => 40.0,
+        };
+        let title_font = |t: &str| egui::RichText::new(t).size(size).family(display()).extra_letter_spacing(-size * 0.02).line_height(Some(size * 1.1)).color(th.text);
+        // Break display titles after the first comma, the way a poster would.
+        match title.split_once(',') {
+            Some((a, b)) if !b.trim().is_empty() => {
+                ui.label(title_font(&format!("{a},")));
+                ui.label(title_font(b.trim()));
+            }
+            _ => {
+                ui.label(title_font(&title));
+            }
+        }
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new(sub).color(th.text2).size(if form == Form::Phone { 16.0 } else { 18.0 }));
+        ui.add_space(if form == Form::Phone { 28.0 } else { 40.0 });
+    }
+
+    /// Floating dock: outlined icons; the active tab grows into a filled pill with its label.
+    fn bottom_nav(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme;
+        let items = [
+            (Page::Home, ICON_HOME, self.t("nav-home", "Home")),
+            (Page::Profiles, ICON_PERSON_SEARCH, "Profiles".to_string()),
+            (Page::Gallery, ICON_GRID_VIEW, self.t("nav-gallery", "Gallery")),
+            (Page::Tools, ICON_WIDGETS, self.t("nav-tools", "Tools")),
+            (Page::History, ICON_SCHEDULE, self.t("nav-history", "History")),
+        ];
+        let avail = ui.available_width();
+        let n = items.len() as f32;
+        // With no tab of the dock active (e.g. Settings), all slots share the width evenly.
+        let any = items.iter().any(|i| i.0 == self.page);
+        let wide = if any { (avail * 0.34).clamp(48.0, avail - (n - 1.0) * 44.0) } else { avail / n };
+        let narrow = (avail - wide) / (n - 1.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (page, icon, label) in items {
+                let sel = self.page == page;
+                // Both tabs in a switch animate with the same curve, so widths always sum to `avail`.
+                let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(("dock", page as u8)), sel, 0.25);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(egui::lerp(narrow..=wide, t), 48.0), egui::Sense::click());
+                let p = ui.painter().with_clip_rect(rect);
+                let pill = rect.shrink2(Vec2::new(3.0, 3.0));
+                if t > 0.0 {
+                    p.add(egui::Shape::convex_polygon(widgets::chamfer(pill, 7.0), th.primary.gamma_multiply(t), Stroke::NONE));
+                } else if resp.hovered() {
+                    p.add(egui::Shape::convex_polygon(widgets::chamfer(pill, 7.0), th.surface_high, Stroke::NONE));
+                }
+                let fg = if sel {
+                    th.on_primary
+                } else if resp.hovered() {
+                    th.text
+                } else {
+                    th.text2
+                };
+                let galley = p.layout_no_wrap(label.clone(), egui::FontId::new(13.5, medium()), th.on_primary.gamma_multiply(t));
+                let content = 22.0 + 8.0 + galley.size().x;
+                let icon_x = egui::lerp(rect.center().x..=(rect.center().x - content / 2.0 + 11.0), t);
+                let ic = if sel { icon.filled() } else { icon.outlined() };
+                p.text(egui::pos2(icon_x, rect.center().y), egui::Align2::CENTER_CENTER, ic.codepoint, egui::FontId::new(22.0, ic.font_family()), fg);
+                if t > 0.05 {
+                    p.galley(egui::pos2(icon_x + 19.0, rect.center().y - galley.size().y / 2.0), galley, th.on_primary);
+                }
+                widgets::a11y(ui, &th, &resp, egui::Role::Tab, &label, Some(sel), 21.0);
+                if resp.on_hover_text(&label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.page = page;
+                }
+            }
+        });
+    }
+
+    /// Desktop sidebar: wordmark, the dock's pages as rows, settings and status at the foot.
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme;
+        ui.add_space(28.0);
+        let resp = ui.add(egui::Label::new(egui::RichText::new("Donat").size(26.0).family(display()).color(th.text)).sense(egui::Sense::click()));
+        widgets::a11y(ui, &th, &resp, egui::Role::Link, "Donat home", None, 0.0);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.page = Page::Home;
+        }
+        ui.add_space(36.0);
+        let items = [
+            (Page::Home, ICON_HOME, self.t("nav-home", "Home")),
+            (Page::Profiles, ICON_PERSON_SEARCH, "Profiles".to_string()),
+            (Page::Gallery, ICON_GRID_VIEW, self.t("nav-gallery", "Gallery")),
+            (Page::Tools, ICON_WIDGETS, self.t("nav-tools", "Tools")),
+            (Page::History, ICON_SCHEDULE, self.t("nav-history", "History")),
+        ];
+        for (page, icon, label) in items {
+            self.side_item(ui, page, icon, &label);
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(20.0);
+            let label = self.t("nav-settings", "Settings");
+            self.side_item(ui, Page::Settings, ICON_SETTINGS, &label);
+            let active = self.jobs.active();
+            if active > 0 {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    ui.add(egui::Spinner::new().size(12.0).color(th.text2));
+                    let r = ui.add(egui::Label::new(egui::RichText::new(format!("{active} downloading")).size(13.0).color(th.text2)).sense(egui::Sense::click()));
+                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.page = Page::Home;
+                    }
+                });
+            }
+        });
+    }
+
+    fn side_item(&mut self, ui: &mut egui::Ui, page: Page, icon: egui_material_icons::MaterialIcon, label: &str) {
+        let th = self.theme;
+        let sel = self.page == page;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), egui::Sense::click());
+        let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(("side", page as u8)), sel, 0.2);
+        let p = ui.painter();
+        if t > 0.0 {
+            p.add(egui::Shape::convex_polygon(widgets::chamfer(rect, 7.0), th.primary.gamma_multiply(t), Stroke::NONE));
+        } else if resp.hovered() {
+            p.add(egui::Shape::convex_polygon(widgets::chamfer(rect, 7.0), th.surface_high, Stroke::NONE));
+        }
+        let fg = if sel { th.on_primary } else if resp.hovered() { th.text } else { th.text2 };
+        let ic = if sel { icon.filled() } else { icon.outlined() };
+        p.text(egui::pos2(rect.left() + 24.0, rect.center().y), egui::Align2::CENTER_CENTER, ic.codepoint, egui::FontId::new(20.0, ic.font_family()), fg);
+        p.text(egui::pos2(rect.left() + 46.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::new(14.5, medium()), fg);
+        widgets::a11y(ui, &th, &resp, egui::Role::Tab, label, Some(sel), 0.0);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.page = page;
+        }
+        ui.add_space(2.0);
+    }
+
+    fn toasts(&mut self, ctx: &egui::Context) {
+        self.toasts.retain(|t| t.at.elapsed() < Duration::from_secs(4));
+        let th = self.theme;
+        for (i, t) in self.toasts.iter().enumerate() {
+            egui::Area::new(egui::Id::unique(("toast", i))).anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -92.0 - i as f32 * 52.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
+                // Inverse pill: ink on paper flips to paper on ink.
+                egui::Frame::new().fill(th.text).shadow(th.shadow()).inner_margin(Margin { left: 12, right: 18, top: 10, bottom: 10 }).show(ui, |ui| {
+                    ui.set_max_width(420.0);
+                    let fg = th.bg;
+                    let icon = if t.error { ICON_ERROR } else { ICON_CHECK_CIRCLE };
+                    ui.horizontal(|ui| {
+                        ui.label(icon.filled().rich_text().size(18.0).color(if t.error { c(0xff6b6b) } else { c(0x3ddc84) }));
+                        ui.label(egui::RichText::new(&t.text).color(fg));
+                    });
+                });
+            });
+        }
+        if !self.toasts.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn clipboard_watch(&mut self, ctx: &egui::Context) {
+        if !self.cfg.clipboard_detect || self.page != Page::Home || self.last_clip_check.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.last_clip_check = Instant::now();
+        if !ctx.input(|i| i.focused) {
+            return;
+        }
+        if let Some(t) = widgets::clipboard_get() {
+            self.home.offer_clipboard(&t);
+        }
+    }
+}
+
+impl App {
+    /// `DONAT_SCREENSHOT=out.png[,page[,input]]`: open `page`, optionally search/analyze
+    /// `input`, save a screenshot once things settle, then exit (used for UI checks).
+    fn debug_screenshot(&mut self, ctx: &egui::Context) {
+        let Ok(spec) = std::env::var("DONAT_SCREENSHOT") else {
+            return;
+        };
+        let mut parts = spec.splitn(3, ',');
+        let out = parts.next().unwrap_or("donat.png").to_string();
+        let page = parts.next().unwrap_or("home");
+        let input = parts.next().map(str::to_string);
+        self.frames += 1;
+        if self.frames == 1 {
+            self.page = match page {
+                "profiles" => Page::Profiles,
+                "gallery" => Page::Gallery,
+                p if p.starts_with("tools") => Page::Tools,
+                "history" => Page::History,
+                "settings" => Page::Settings,
+                _ => Page::Home,
+            };
+            if let Some(key) = page.strip_prefix("tools:") {
+                tools_page::open_by_key(self, key);
+            }
+            if let Some(i) = input {
+                match self.page {
+                    Page::Tools => image_tools::debug_load(self, ctx, &i),
+                    Page::Profiles => {
+                        let (p, u) = i.split_once(':').unwrap_or(("tiktok", &i));
+                        self.feed.platform = crate::platform::Platform::from_id(p).unwrap_or(crate::platform::Platform::TikTok);
+                        self.feed.input = u.to_string();
+                        self.feed.want_more = false;
+                        feed::search(self, ctx);
+                    }
+                    _ => {
+                        self.home.input = i;
+                        home::analyze(self, ctx);
+                    }
+                }
+            }
+        }
+        if self.frames == 1 {
+            if let Some((w, h)) = std::env::var("DONAT_SCREENSHOT_SIZE").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?)))) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w, h)));
+            }
+            self.shot_at = Some(Instant::now());
+        }
+        let wait: f32 = std::env::var("DONAT_SCREENSHOT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
+        if self.shot_at.is_some_and(|t| t.elapsed().as_secs_f32() >= wait) {
+            self.shot_at = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                let [w, h] = img.resolution();
+                let buf: Vec<u8> = img.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+                if let Some(im) = image::RgbaImage::from_raw(w as u32, h as u32, buf) {
+                    let _ = im.save(&out);
+                }
+                std::process::exit(0);
+            })));
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if self.applied != (self.cfg.dark, self.cfg.palette.clone()) {
+            self.applied = (self.cfg.dark, self.cfg.palette.clone());
+            self.theme = Theme::from_cfg(&self.cfg);
+            self.theme.apply(&ctx);
+        }
+        self.thumbs.pump(&ctx);
+        if self.jobs.pump(&mut self.toasts) {
+            self.library.refresh();
+        }
+        settings::poll(self);
+        self.clipboard_watch(&ctx);
+        let th = self.theme;
+
+        let form = form(&ctx);
+        if form == Form::Desktop {
+            egui::Panel::left("side").exact_size(232.0).resizable(false).frame(egui::Frame::new().fill(th.bg).inner_margin(Margin::symmetric(16, 0))).show(ui, |ui| self.sidebar(ui));
+        } else {
+        egui::Panel::bottom("nav").frame(egui::Frame::new().fill(th.bg).inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 14 })).show_separator_line(false).show(ui, |ui| {
+            let w = ui.available_width().min(520.0);
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                egui::Frame::new().fill(th.surface).stroke(Stroke::new(1.0, th.outline)).shadow(th.shadow()).inner_margin(Margin::same(4)).show(ui, |ui| {
+                    ui.set_width(w - 10.0);
+                    self.bottom_nav(ui);
+                });
+            });
+        });
+        }
+
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(th.bg)).show(ui, |ui| {
+            if form == Form::Desktop {
+                // Single hairline between sidebar and content.
+                let r = ui.max_rect();
+                ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0, th.outline));
+            }
+            let page = self.page;
+            if self.entered.0 != page {
+                self.entered = (page, Instant::now());
+            }
+            let enter = (self.entered.1.elapsed().as_secs_f32() / 0.45).min(1.0);
+            let enter = 1.0 - (1.0 - enter).powi(3);
+            if enter < 1.0 {
+                ctx.request_repaint();
+            }
+            let scroll = egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]).show(ui, |ui| {
+                let w = ui.available_width();
+                let wide_page = matches!(page, Page::Profiles | Page::Gallery | Page::Tools);
+                let col = w.min(match form {
+                    Form::Desktop if wide_page => 1120.0,
+                    Form::Desktop => 880.0,
+                    Form::Tablet => 760.0,
+                    Form::Phone => 640.0,
+                });
+                let pad = match form {
+                    Form::Desktop => 48,
+                    Form::Tablet => 32,
+                    Form::Phone => 16,
+                };
+                ui.horizontal(|ui| {
+                    ui.add_space(((w - col) / 2.0).max(0.0));
+                    ui.vertical(|ui| {
+                        ui.set_width(col);
+                        ui.add_space(12.0);
+                        egui::Frame::new().inner_margin(Margin::symmetric(pad, 0)).show(ui, |ui| {
+                            ui.multiply_opacity(enter);
+                            ui.add_space((1.0 - enter) * 18.0);
+                            self.header(ui);
+                            match page {
+                                Page::Home => home::show(self, ui),
+                                Page::Profiles => feed::show(self, ui),
+                                Page::Gallery => library::gallery(self, ui),
+                                Page::History => library::history(self, ui),
+                                Page::Tools => tools_page::show(self, ui),
+                                Page::Settings => settings::show(self, ui),
+                            }
+                            ui.add_space(24.0);
+                        });
+                    });
+                });
+            });
+            if page == Page::Profiles {
+                let near_end = scroll.state.clamped_offset().y + scroll.inner_rect.height() >= scroll.content_size.y - 600.0;
+                if near_end {
+                    self.feed.want_more = true;
+                }
+            }
+        });
+        feed::modal(self, &ctx);
+        self.debug_screenshot(&ctx);
+        self.toasts(&ctx);
+    }
+}
+
+pub fn native_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title("Donat").with_app_id("donat").with_inner_size([1180.0, 820.0]).with_min_inner_size([360.0, 560.0]),
+        ..Default::default()
+    }
+}
+
+/// One Donat window at a time: the first copy listens on this local port; a second launch asks it to
+/// come to the front and exits. If something else owns the port, Donat just runs normally.
+const INSTANCE_PORT: u16 = 47_391;
+
+/// Ok(None): another Donat is open and was brought forward. Ok(Some): this is the only copy.
+fn single_instance() -> Option<Option<std::net::TcpListener>> {
+    use std::io::{Read, Write};
+    if std::env::var("DONAT_SCREENSHOT").is_ok() {
+        return Some(None); // the screenshot harness may run next to a real window
+    }
+    match std::net::TcpListener::bind(("127.0.0.1", INSTANCE_PORT)) {
+        Ok(l) => Some(Some(l)),
+        Err(_) => {
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], INSTANCE_PORT));
+            let mut reply = [0u8; 5];
+            let answered = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok_and(|mut s| {
+                let _ = s.set_read_timeout(Some(Duration::from_millis(800)));
+                s.write_all(b"donat:show").is_ok() && s.read_exact(&mut reply).is_ok() && &reply == b"donat"
+            });
+            if answered { None } else { Some(None) }
+        }
+    }
+}
+
+pub fn run() -> eframe::Result {
+    let Some(listener) = single_instance() else {
+        return Ok(());
+    };
+    eframe::run_native(
+        "Donat",
+        native_options(),
+        Box::new(move |cc| {
+            if let Some(l) = listener {
+                let ctx = cc.egui_ctx.clone();
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    for mut s in l.incoming().flatten() {
+                        let mut buf = [0u8; 10];
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+                        if s.read_exact(&mut buf).is_ok() && &buf == b"donat:show" {
+                            let _ = s.write_all(b"donat");
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                            ctx.request_repaint();
+                        }
+                    }
+                });
+            }
+            Ok(Box::new(App::new(cc)))
+        }),
+    )
+}
+
+#[cfg(all(target_os = "android", feature = "android"))]
+#[unsafe(no_mangle)]
+fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    let mut opts = native_options();
+    opts.android_app = Some(app);
+    let _ = eframe::run_native("Donat", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))));
+}

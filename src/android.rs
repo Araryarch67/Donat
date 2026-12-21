@@ -4,16 +4,38 @@
 use jni::objects::{JObject, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 
+unsafe extern "C" {
+    fn __android_log_write(prio: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+}
+
+/// Writes to logcat under the "donat" tag (`adb logcat -s donat`).
+pub fn log(msg: &str) {
+    let text = std::ffi::CString::new(msg.replace('\0', "")).unwrap_or_default();
+    unsafe { __android_log_write(4, c"donat".as_ptr(), text.as_ptr()) };
+}
+
+/// The running app, set first thing in `android_main`. `ndk_context` only knows the Application
+/// context, which has no window, so window and activity calls go through the real Activity here.
+static APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> = std::sync::OnceLock::new();
+
+pub fn init(app: &winit::platform::android::activity::AndroidApp) {
+    let _ = APP.set(app.clone());
+}
+
 fn with_activity<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {
     let ctx = ndk_context::android_context();
     let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }.ok()?;
-    let mut env = vm.attach_current_thread().ok()?;
-    let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+    // Permanent: attaching and detaching the render thread on every call stalls frames.
+    let mut env = vm.attach_current_thread_permanently().ok()?;
+    // Asked each time: the Activity object changes when Android recreates it (rotation, resize).
+    let raw = APP.get().map(|a| a.activity_as_ptr()).unwrap_or(ctx.context());
+    let activity = unsafe { JObject::from_raw(raw.cast()) };
     let r = f(&mut env, &activity);
     if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe(); // prints the Java stack trace to logcat
         let _ = env.exception_clear(); // a Java exception must not leak into the next call
     }
-    r.ok()
+    r.map_err(|e| log(&format!("JNI call failed: {e}"))).ok()
 }
 
 fn clipboard_manager<'a>(env: &mut JNIEnv<'a>, activity: &JObject) -> jni::errors::Result<JObject<'a>> {

@@ -49,7 +49,7 @@ jobs:
 
           [package.metadata.android.sdk]
           min_sdk_version = 26
-          target_sdk_version = 34
+          target_sdk_version = 35
 
           [package.metadata.android.application]
           label = "Donat"

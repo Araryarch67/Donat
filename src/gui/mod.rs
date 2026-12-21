@@ -38,37 +38,50 @@ pub enum Page {
     Updates,
 }
 
-/// What the system draws over the window on phones, in points: status bar, cutout and navigation
-/// bar as [left, top, right, bottom], plus the on-screen keyboard's height. Zero on desktop.
+/// Phones: the keyboard's height in points (0 when hidden or on desktop). System bars, cutouts and
+/// the keyboard reach egui as safe-area insets, so every panel, modal and popup stays clear of them.
 #[derive(Default)]
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub struct SafeArea {
-    pub bars: [f32; 4],
     pub keyboard: f32,
+    insets: [f32; 4],
+    kb_target: f32,
     checked: Option<Instant>,
+    raw: Option<([f32; 4], f32)>,
     /// Frames left to keep the focused field scrolled into view after the keyboard moved.
     follow: u8,
 }
 
 impl SafeArea {
+    /// Reads the insets (throttled: fast while typing, slow otherwise) and hands them to egui.
     #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
-    fn update(&mut self, ctx: &egui::Context) {
+    fn apply(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         #[cfg(target_os = "android")]
         {
-            if self.checked.is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
-                ctx.request_repaint_after(Duration::from_millis(250)); // keep polling while the keyboard animates
-                return;
-            }
-            self.checked = Some(Instant::now());
-            if let Some((bars, kb)) = crate::android::insets() {
-                let ppp = ctx.pixels_per_point();
-                let kb = kb / ppp;
-                if (kb - self.keyboard).abs() > 1.0 {
-                    self.follow = 15;
+            let typing = ctx.egui_wants_keyboard_input() || self.kb_target > 0.0;
+            let every = Duration::from_millis(if typing { 80 } else { 500 });
+            if self.checked.is_none_or(|t| t.elapsed() >= every) {
+                self.checked = Some(Instant::now());
+                let got = crate::android::insets();
+                if got != self.raw {
+                    crate::android::log(&format!("insets {got:?} ppp {}", ctx.pixels_per_point()));
+                    self.raw = got;
                 }
-                self.bars = bars.map(|v| v / ppp);
-                self.keyboard = kb;
+                if let Some((bars, kb)) = got {
+                    let ppp = ctx.pixels_per_point();
+                    let kb = (kb / ppp).round();
+                    if (kb - self.kb_target).abs() >= 1.0 {
+                        self.follow = 20;
+                    }
+                    self.insets = bars.map(|v| (v / ppp).round());
+                    self.kb_target = kb;
+                }
             }
+            ctx.request_repaint_after(every);
+            // Ease toward the keyboard's height so the layout slides instead of jumping in steps.
+            self.keyboard = ctx.animate_value_with_time(egui::Id::unique("donat_keyboard"), self.kb_target, 0.12).round();
+            let [l, t, r, b] = self.insets;
+            raw.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left: l, right: r, top: t, bottom: b.max(self.keyboard) }));
         }
     }
 }
@@ -811,9 +824,10 @@ impl App {
         }
         let th = self.theme;
         let screen = ctx.content_rect();
+        // content_rect already leaves out system bars and the keyboard.
         let dock = if form(ctx) == Form::Desktop || self.safe.keyboard >= 1.0 { 0.0 } else { 84.0 };
-        let lift = 16.0 + dock + self.safe.bars[3].max(self.safe.keyboard);
-        let width = (screen.width() - 32.0 - self.safe.bars[0] - self.safe.bars[2]).min(440.0);
+        let lift = 16.0 + dock;
+        let width = (screen.width() - 32.0).min(440.0);
         let mut dismiss = None;
         egui::Area::new(egui::Id::unique("toasts")).anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -lift)).order(egui::Order::Tooltip).show(ctx, |ui| {
             ui.set_width(width);
@@ -948,7 +962,22 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.safe.apply(ctx, raw);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // egui's root Ui spans the whole window; content_rect() leaves out the status bar, cutout,
+        // navigation bar and keyboard (phones), so the app lives inside it. The strip behind the
+        // system bars shows the clear colour, which is the theme background.
+        let safe = ui.ctx().content_rect();
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(safe).layout(*ui.layout()));
+        self.draw(&mut ui);
+    }
+}
+
+impl App {
+    fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if self.applied != (self.cfg.dark, self.cfg.palette.clone()) {
             self.applied = (self.cfg.dark, self.cfg.palette.clone());
@@ -967,24 +996,8 @@ impl eframe::App for App {
         let th = self.theme;
 
         let form = form(&ctx);
-        self.safe.update(&ctx);
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack)) {
             self.back();
-        }
-        // Keep system bars, the cutout and the keyboard off the content: empty panels in the app's colour.
-        let [sl, st, sr, sb] = self.safe.bars;
-        let sb = sb.max(self.safe.keyboard);
-        for (id, size) in [("safe_top", st), ("safe_bottom", sb), ("safe_left", sl), ("safe_right", sr)] {
-            if size < 0.5 {
-                continue;
-            }
-            let frame = egui::Frame::new().fill(th.bg);
-            match id {
-                "safe_top" => egui::Panel::top(id).exact_size(size).resizable(false).show_separator_line(false).frame(frame).show(ui, |_| {}),
-                "safe_bottom" => egui::Panel::bottom(id).exact_size(size).resizable(false).show_separator_line(false).frame(frame).show(ui, |_| {}),
-                "safe_left" => egui::Panel::left(id).exact_size(size).resizable(false).show_separator_line(false).frame(frame).show(ui, |_| {}),
-                _ => egui::Panel::right(id).exact_size(size).resizable(false).show_separator_line(false).frame(frame).show(ui, |_| {}),
-            };
         }
         // After the keyboard opens or resizes, bring the field being typed in back into view.
         if self.safe.follow > 0 {
@@ -1199,6 +1212,7 @@ pub fn run() -> eframe::Result {
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     // Android has no usable $HOME or /tmp for apps: point Donat's data, temp files and fallback
     // download folder at the app's own storage before anything reads them.
+    crate::android::init(&app);
     let internal = app.internal_data_path();
     let external = app.external_data_path();
     // SAFETY: runs first, before Donat starts any thread that reads the environment.

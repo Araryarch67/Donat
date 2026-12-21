@@ -210,7 +210,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             w::paint_logo(ui, lr, p, th.text2);
             ui.add_space(4.0);
             let r = ui.add(
-                egui::TextEdit::singleline(&mut app.feed.input)
+                egui::TextEdit::singleline(&mut app.feed.input).id_salt("feed_input")
                     .hint_text(profiles::input_hint(p))
                     .frame(egui::Frame::NONE)
                     .font(egui::FontId::proportional(16.0))

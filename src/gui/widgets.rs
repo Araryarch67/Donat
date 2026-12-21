@@ -197,7 +197,7 @@ pub fn input(ui: &mut Ui, th: &Theme, value: &mut String, hint: &str) -> Respons
         .fill(th.surface)
         .stroke(Stroke::new(1.0, th.outline))
         .inner_margin(Margin::symmetric(14, 0))
-        .show(ui, |ui| ui.add(egui::TextEdit::singleline(value).hint_text(hint).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER).min_size(Vec2::new(0.0, 44.0)).desired_width(f32::INFINITY)))
+        .show(ui, |ui| ui.add(egui::TextEdit::singleline(value).id_salt(("field", hint)).hint_text(hint).frame(egui::Frame::NONE).align(egui::Align2::LEFT_CENTER).min_size(Vec2::new(0.0, 44.0)).desired_width(f32::INFINITY)))
         .inner
 }
 

@@ -118,7 +118,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.label(RichText::new("One link per line").color(th.text2)));
                 } else {
                     let resp = ui.add(
-                        egui::TextEdit::singleline(&mut app.home.input)
+                        egui::TextEdit::singleline(&mut app.home.input).id_salt("home_input")
                             .hint_text(RichText::new(&hint).color(th.text2))
                             .frame(egui::Frame::NONE)
                             .font(egui::FontId::proportional(16.0))
@@ -134,7 +134,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             });
         });
         if app.home.batch {
-            let r = ui.add(egui::TextEdit::multiline(&mut app.home.input).hint_text(hint).desired_rows(5).frame(egui::Frame::NONE).desired_width(ui.available_width() - 12.0));
+            let r = ui.add(egui::TextEdit::multiline(&mut app.home.input).id_salt("home_input_multi").hint_text(hint).desired_rows(5).frame(egui::Frame::NONE).desired_width(ui.available_width() - 12.0));
             focus = r.has_focus();
         }
     });
@@ -150,7 +150,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if !servers.is_empty() {
                 let cur = app.cfg.server_for(p.id());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::ComboBox::from_id_salt("home_server").selected_text(servers.iter().find(|s| s.0 == cur).map(|s| s.1).unwrap_or("Auto")).show_ui(ui, |ui| {
+                    // Short name in the box ("Auto", "Server 1"); the list keeps the full explanation.
+                    let short = servers.iter().find(|s| s.0 == cur).map(|s| s.1).unwrap_or("Auto").split(" (").next().unwrap_or("Auto");
+                    egui::ComboBox::from_id_salt("home_server").selected_text(short).show_ui(ui, |ui| {
                         for (id, label) in servers {
                             if ui.selectable_label(cur == *id, *label).clicked() {
                                 app.cfg.servers.insert(p.id().into(), id.to_string());

@@ -278,7 +278,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }
             });
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut app.settings.new_pin).hint_text("4-8 digit PIN").password(true).desired_width(140.0));
+                ui.add(egui::TextEdit::singleline(&mut app.settings.new_pin).id_salt("new_pin").hint_text("4-8 digit PIN").password(true).desired_width(140.0));
                 let pin = app.settings.new_pin.trim().to_string();
                 let valid = (4..=8).contains(&pin.len()) && pin.chars().all(|c| c.is_ascii_digit());
                 if ui.add_enabled(valid, egui::Button::new("Set PIN")).clicked() {
@@ -413,7 +413,7 @@ fn import_dialog(app: &mut App, ctx: &egui::Context) {
         ui.label(RichText::new(format!("Import {} cookies", p.name())).size(super::TYPE_HEADING).family(super::medium()));
         ui.label(RichText::new("Paste a cookies.txt (Netscape), a JSON export, or a raw Cookie header.").color(th.text2).size(super::TYPE_BODY));
         egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-            ui.add(egui::TextEdit::multiline(&mut app.settings.import_text).desired_rows(8).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
+            ui.add(egui::TextEdit::multiline(&mut app.settings.import_text).id_salt("import_text").desired_rows(8).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace));
         });
         ui.horizontal(|ui| {
             if w::outlined(ui, &th, "Cancel").clicked() {

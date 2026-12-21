@@ -31,32 +31,12 @@ jobs:
         run: |
           cargo build --release --bins --target aarch64-apple-darwin
           cargo build --release --bins --target x86_64-apple-darwin
-      - name: Package universal app
+      - name: Package universal binaries
         run: |
-          version="${TAG#v}"
-          name="Donat-${TAG}-macos-universal"
-          mkdir -p dist "$name/Donat.app/Contents/MacOS"
-          for b in donat donat-gui; do
-            lipo -create -output "$name/$b" "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
-          done
-          mv "$name/donat-gui" "$name/Donat.app/Contents/MacOS/donat-gui"
-          cat > "$name/Donat.app/Contents/Info.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>CFBundleName</key><string>Donat</string>
-            <key>CFBundleDisplayName</key><string>Donat</string>
-            <key>CFBundleIdentifier</key><string>dev.donat.app</string>
-            <key>CFBundleExecutable</key><string>donat-gui</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>${version}</string>
-            <key>CFBundleVersion</key><string>${version}</string>
-            <key>LSMinimumSystemVersion</key><string>11.0</string>
-            <key>NSHighResolutionCapable</key><true/>
-          </dict></plist>
-          PLIST
-          cp README.md LICENSE "$name"/
-          ditto -c -k --keepParent "$name" "dist/$name.zip"
+          mkdir -p dist
+          lipo -create -output "dist/Donat-${TAG}-macos-universal" target/aarch64-apple-darwin/release/donat-gui target/x86_64-apple-darwin/release/donat-gui
+          lipo -create -output "dist/donat-cli-${TAG}-macos-universal" target/aarch64-apple-darwin/release/donat target/x86_64-apple-darwin/release/donat
+          chmod +x dist/*
       - uses: actions/upload-artifact@v4
         with:
           name: macos

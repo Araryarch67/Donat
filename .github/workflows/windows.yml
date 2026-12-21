@@ -30,10 +30,9 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="Donat-${TAG}-windows-x64"
-          mkdir -p dist "$name"
-          cp target/release/donat.exe target/release/donat-gui.exe README.md LICENSE "$name"/
-          7z a "dist/$name.zip" "$name" > /dev/null
+          mkdir -p dist
+          cp target/release/donat-gui.exe "dist/Donat-${TAG}-windows-x64.exe"
+          cp target/release/donat.exe "dist/donat-cli-${TAG}-windows-x64.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows

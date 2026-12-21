@@ -34,10 +34,10 @@ jobs:
         run: cargo build --release --bins
       - name: Package
         run: |
-          name="Donat-${TAG}-linux-x64"
-          mkdir -p dist "$name"
-          cp target/release/donat target/release/donat-gui README.md LICENSE "$name"/
-          tar -czf "dist/$name.tar.gz" "$name"
+          mkdir -p dist
+          cp target/release/donat-gui "dist/Donat-${TAG}-linux-x64"
+          cp target/release/donat "dist/donat-cli-${TAG}-linux-x64"
+          chmod +x dist/*
       - uses: actions/upload-artifact@v4
         with:
           name: linux

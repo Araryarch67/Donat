@@ -150,17 +150,40 @@ pub fn switch(ui: &mut Ui, th: &Theme, on: &mut bool, label: &str) -> Response {
 
 /// Settings row: title + description left, control right.
 pub fn row<R>(ui: &mut Ui, th: &Theme, title: &str, desc: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        // Text block centred vertically against the control (44px touch height).
-        let w = (ui.available_width() - 150.0).max(160.0);
+    // The control keeps its natural width and the text takes the rest. When last frame's control
+    // leaves the text under 140 pt (phones, wide segmented controls) the control moves below.
+    let id = ui.next_auto_id().with("row_ctrl_w");
+    let prev: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let text = |ui: &mut Ui, w: f32| {
         ui.allocate_ui_with_layout(Vec2::new(w, 44.0), egui::Layout::top_down(egui::Align::Min).with_main_align(egui::Align::Center).with_main_justify(true), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(RichText::new(title).size(super::TYPE_BODY).color(th.text));
+            ui.add(egui::Label::new(RichText::new(title).size(super::TYPE_BODY).color(th.text)).wrap());
             if !desc.is_empty() {
-                ui.label(RichText::new(desc).size(12.5).color(th.text2));
+                ui.add(egui::Label::new(RichText::new(desc).size(12.5).color(th.text2)).wrap());
             }
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control).inner
+    };
+    if prev + 140.0 + ui.spacing().item_spacing.x > ui.available_width() {
+        return ui
+            .vertical(|ui| {
+                text(ui, ui.available_width());
+                let r = ui.horizontal(|ui| control(ui));
+                // Measure again so the row goes back to one line when there is room.
+                ui.ctx().data_mut(|d| d.insert_temp(id, r.response.rect.width().min(prev)));
+                r.inner
+            })
+            .inner;
+    }
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let start = ui.cursor().max.x;
+            let r = control(ui);
+            let w = start - ui.cursor().max.x;
+            ui.ctx().data_mut(|d| d.insert_temp(id, w));
+            text(ui, ui.available_width());
+            r
+        })
+        .inner
     })
     .inner
 }
@@ -327,10 +350,13 @@ pub fn platform_grid(ui: &mut Ui, th: &Theme, items: &[Platform], selected: Opti
     let cols = match (domains, width) {
         (true, w) if w >= 560.0 => 5,
         (true, w) if w >= 380.0 => 4,
-        (false, w) if w >= 900.0 => 5,
-        (false, w) if w >= 640.0 => 4,
-        (false, w) if w < 300.0 => 2,
-        _ => 3,
+        (true, _) => 3,
+        // Compact: as many columns as fit the longest name (logo + gaps + text), 2 to 5.
+        (false, w) => {
+            let font = egui::FontId::new(13.5, super::medium());
+            let longest = items.iter().map(|p| ui.painter().layout_no_wrap(p.name().into(), font.clone(), Color32::WHITE).size().x).fold(0.0, f32::max);
+            ((w / (longest + 60.0)).floor() as usize).clamp(2, 5)
+        }
     };
     let (cw, ch) = (width / cols as f32, if domains { 88.0 } else { 46.0 });
     let rows = items.len().div_ceil(cols);
@@ -399,7 +425,11 @@ pub fn clipboard_set(s: &str) {
         let _ = c.set_text(s.to_string());
     }
 }
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "android")]
+pub fn clipboard_set(s: &str) {
+    crate::android::clipboard_set(s);
+}
+#[cfg(target_os = "ios")]
 pub fn clipboard_set(_s: &str) {}
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

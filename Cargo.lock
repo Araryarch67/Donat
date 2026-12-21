@@ -1659,6 +1659,8 @@ dependencies = [
  "headless_chrome",
  "hex",
  "image",
+ "jni 0.21.1",
+ "ndk-context",
  "once_cell",
  "open",
  "percent-encoding",

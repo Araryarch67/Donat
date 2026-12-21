@@ -38,6 +38,41 @@ pub enum Page {
     Updates,
 }
 
+/// What the system draws over the window on phones, in points: status bar, cutout and navigation
+/// bar as [left, top, right, bottom], plus the on-screen keyboard's height. Zero on desktop.
+#[derive(Default)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub struct SafeArea {
+    pub bars: [f32; 4],
+    pub keyboard: f32,
+    checked: Option<Instant>,
+    /// Frames left to keep the focused field scrolled into view after the keyboard moved.
+    follow: u8,
+}
+
+impl SafeArea {
+    #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+    fn update(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "android")]
+        {
+            if self.checked.is_some_and(|t| t.elapsed() < Duration::from_millis(200)) {
+                ctx.request_repaint_after(Duration::from_millis(250)); // keep polling while the keyboard animates
+                return;
+            }
+            self.checked = Some(Instant::now());
+            if let Some((bars, kb)) = crate::android::insets() {
+                let ppp = ctx.pixels_per_point();
+                let kb = kb / ppp;
+                if (kb - self.keyboard).abs() > 1.0 {
+                    self.follow = 15;
+                }
+                self.bars = bars.map(|v| v / ppp);
+                self.keyboard = kb;
+            }
+        }
+    }
+}
+
 /// Result slot filled by a background thread.
 pub struct Task<T>(Arc<Mutex<Option<T>>>);
 
@@ -331,6 +366,7 @@ pub struct App {
     pub downloads: downloads::DownloadsState,
     pub update: update::UpdateState,
     pub details: details::DetailsState,
+    pub safe: SafeArea,
     pub settings: settings::SettingsState,
     /// PIN accepted this session.
     pub unlocked: bool,
@@ -366,6 +402,7 @@ impl App {
             downloads: Default::default(),
             update: Default::default(),
             details: Default::default(),
+            safe: Default::default(),
             settings: Default::default(),
             unlocked: false,
             last_clip_check: Instant::now() - Duration::from_secs(10),
@@ -387,7 +424,13 @@ impl App {
     }
 
     pub fn toast(&mut self, text: impl Into<String>, error: bool) {
-        self.toasts.push(Toast { text: text.into(), error, at: Instant::now() });
+        let text = text.into();
+        // The same message again (e.g. a repeated error) refreshes the toast instead of stacking.
+        self.toasts.retain(|t| t.text != text);
+        self.toasts.push(Toast { text, error, at: Instant::now() });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
     }
 
     pub fn save_cfg(&mut self) {
@@ -407,6 +450,10 @@ impl App {
         // Top bar (wordmark, status, settings) lives in the sidebar on desktop.
         if form != Form::Desktop {
         ui.horizontal(|ui| {
+            // Visible way back on phones, next to the system Back button and gesture.
+            if self.page != Page::Home && widgets::icon_btn(ui, &th, ICON_ARROW_BACK, "Back").clicked() {
+                self.back();
+            }
             let resp = self.brand(ui, 30.0, 22.0);
             widgets::a11y(ui, &th, &resp, egui::Role::Link, "Donat home", None, 0.0);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -585,6 +632,26 @@ impl App {
         });
     }
 
+    /// Back button or gesture (Android) and the mouse back button: close the top-most overlay,
+    /// then return to Home; from Home, Android sends the app to the background.
+    fn back(&mut self) {
+        let closed = self.details.open.take().is_some()
+            || self.library.back()
+            || self.home.back()
+            || self.feed.back()
+            || self.settings.back()
+            || (self.page == Page::Tools && self.tools.back());
+        if closed {
+            return;
+        }
+        if self.page != Page::Home {
+            self.page = Page::Home;
+            return;
+        }
+        #[cfg(target_os = "android")]
+        crate::android::move_to_back();
+    }
+
     /// Launch splash, editorial style: the mascot fills the window, darkened toward the bottom,
     /// with the wordmark set large at the bottom-left and a hairline progress bar on the edge.
     /// It eases in, then fades into the app. Clicks are swallowed while it shows.
@@ -734,30 +801,59 @@ impl App {
         ui.add_space(2.0);
     }
 
+    /// Toasts stack in one column above the dock and the system bars, as wide as the screen allows
+    /// (up to 440 pt) with wrapped text. They fade in and out; tap one to dismiss it. Errors stay longer.
     fn toasts(&mut self, ctx: &egui::Context) {
-        self.toasts.retain(|t| t.at.elapsed() < Duration::from_secs(4));
+        let life = |error: bool| if error { 7.0 } else { 3.5 };
+        self.toasts.retain(|t| t.at.elapsed().as_secs_f32() < life(t.error));
+        if self.toasts.is_empty() {
+            return;
+        }
         let th = self.theme;
-        for (i, t) in self.toasts.iter().enumerate() {
-            egui::Area::new(egui::Id::unique(("toast", i))).anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -92.0 - i as f32 * 52.0)).order(egui::Order::Tooltip).show(ctx, |ui| {
-                // Inverse pill: ink on paper flips to paper on ink.
-                egui::Frame::new().fill(th.text).shadow(th.shadow()).inner_margin(Margin { left: 12, right: 18, top: 10, bottom: 10 }).show(ui, |ui| {
-                    ui.set_max_width(420.0);
-                    let fg = th.bg;
-                    let icon = if t.error { ICON_ERROR } else { ICON_CHECK_CIRCLE };
-                    ui.horizontal(|ui| {
-                        ui.label(icon.filled().rich_text().size(18.0).color(if t.error { c(0xff6b6b) } else { c(0x3ddc84) }));
-                        ui.label(egui::RichText::new(&t.text).color(fg));
+        let screen = ctx.content_rect();
+        let dock = if form(ctx) == Form::Desktop || self.safe.keyboard >= 1.0 { 0.0 } else { 84.0 };
+        let lift = 16.0 + dock + self.safe.bars[3].max(self.safe.keyboard);
+        let width = (screen.width() - 32.0 - self.safe.bars[0] - self.safe.bars[2]).min(440.0);
+        let mut dismiss = None;
+        egui::Area::new(egui::Id::unique("toasts")).anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -lift)).order(egui::Order::Tooltip).show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            // Newest at the bottom, nearest the thumb.
+            for (i, t) in self.toasts.iter().enumerate() {
+                let age = t.at.elapsed().as_secs_f32();
+                let alpha = ease(age, 0.0, 0.18) * (1.0 - ease(age, life(t.error) - 0.35, life(t.error)));
+                let accent = if t.error { th.error } else { th.success };
+                let icon = if t.error { ICON_ERROR } else { ICON_CHECK_CIRCLE };
+                let r = egui::Frame::new()
+                    .fill(th.surface_high.gamma_multiply(alpha))
+                    .stroke(egui::Stroke::new(1.0, th.outline.gamma_multiply(alpha)))
+                    .shadow(if alpha > 0.9 { th.shadow() } else { egui::epaint::Shadow::NONE })
+                    .inner_margin(Margin { left: 16, right: 14, top: 12, bottom: 12 })
+                    .show(ui, |ui| {
+                        ui.set_width(width - 30.0);
+                        ui.horizontal_top(|ui| {
+                            ui.label(icon.filled().rich_text().size(18.0).color(accent.gamma_multiply(alpha)));
+                            ui.add(egui::Label::new(egui::RichText::new(&t.text).size(TYPE_BODY).color(th.text.gamma_multiply(alpha))).wrap());
+                        });
                     });
-                });
-            });
+                // Accent edge on the left, the app's boxy language.
+                let edge = egui::Rect::from_min_size(r.response.rect.min, Vec2::new(3.0, r.response.rect.height()));
+                ui.painter().rect_filled(edge, 0, accent.gamma_multiply(alpha));
+                if ui.interact(r.response.rect, ui.scope_id().with(("toast", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    dismiss = Some(i);
+                }
+            }
+        });
+        if let Some(i) = dismiss {
+            self.toasts.remove(i);
         }
-        if !self.toasts.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
+        ctx.request_repaint_after(Duration::from_millis(33));
     }
 
     fn clipboard_watch(&mut self, ctx: &egui::Context) {
-        if !self.cfg.clipboard_detect || self.page != Page::Home || self.last_clip_check.elapsed() < Duration::from_secs(2) {
+        // Android 12+ shows a "pasted from your clipboard" notice on every read, so phones only
+        // read the clipboard when Paste is tapped.
+        if cfg!(any(target_os = "android", target_os = "ios")) || !self.cfg.clipboard_detect || self.page != Page::Home || self.last_clip_check.elapsed() < Duration::from_secs(2) {
             return;
         }
         self.last_clip_check = Instant::now();
@@ -871,12 +967,39 @@ impl eframe::App for App {
         let th = self.theme;
 
         let form = form(&ctx);
+        self.safe.update(&ctx);
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack)) {
+            self.back();
+        }
+        // Keep system bars, the cutout and the keyboard off the content: empty panels in the app's colour.
+        let [sl, st, sr, sb] = self.safe.bars;
+        let sb = sb.max(self.safe.keyboard);
+        for (id, size) in [("safe_top", st), ("safe_bottom", sb), ("safe_left", sl), ("safe_right", sr)] {
+            if size < 0.5 {
+                continue;
+            }
+            let frame = egui::Frame::new().fill(th.bg);
+            match id {
+                "safe_top" => egui::Panel::top(id).exact_size(size).resizable(false).show_separator_line(false).frame(frame).show(ui, |_| {}),
+                "safe_bottom" => egui::Panel::bottom(id).exact_size(size).resizable(false).show_separator_line(false).frame(frame).show(ui, |_| {}),
+                "safe_left" => egui::Panel::left(id).exact_size(size).resizable(false).show_separator_line(false).frame(frame).show(ui, |_| {}),
+                _ => egui::Panel::right(id).exact_size(size).resizable(false).show_separator_line(false).frame(frame).show(ui, |_| {}),
+            };
+        }
+        // After the keyboard opens or resizes, bring the field being typed in back into view.
+        if self.safe.follow > 0 {
+            self.safe.follow -= 1;
+            if let Some(r) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) {
+                ui.scroll_to_rect(r.rect, Some(egui::Align::Center));
+            }
+        }
         if CUSTOM_TITLEBAR {
             egui::Panel::top("titlebar").exact_size(TITLEBAR_H).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(th.bg)).show(ui, |ui| self.titlebar(ui));
         }
         if form == Form::Desktop {
             egui::Panel::left("side").exact_size(232.0).resizable(false).frame(egui::Frame::new().fill(th.bg).inner_margin(Margin::symmetric(16, 0))).show(ui, |ui| self.sidebar(ui));
-        } else {
+        } else if self.safe.keyboard < 1.0 {
+        // The dock hides while the keyboard is up, like other phone apps.
         egui::Panel::bottom("nav").frame(egui::Frame::new().fill(th.bg).inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 14 })).show_separator_line(false).show(ui, |ui| {
             let w = ui.available_width().min(520.0);
             ui.horizontal(|ui| {
@@ -954,6 +1077,13 @@ impl eframe::App for App {
             self.resize_edges(&ctx);
         }
         self.splash(&ctx);
+        // Android: what egui copies (text selections, Copy buttons) goes to the system clipboard.
+        #[cfg(target_os = "android")]
+        for c in ctx.output(|o| o.commands.clone()) {
+            if let egui::OutputCommand::CopyText(t) = c {
+                crate::android::clipboard_set(&t);
+            }
+        }
         self.debug_screenshot(&ctx);
         self.toasts(&ctx);
     }
@@ -988,10 +1118,13 @@ pub fn native_options() -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Donat")
             .with_app_id("donat")
-            .with_inner_size([1180.0, 820.0])
+            .with_inner_size([1120.0, 720.0]) // fits a 1366×768 laptop with its taskbar
             .with_min_inner_size([360.0, 560.0])
             .with_decorations(!CUSTOM_TITLEBAR)
             .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(ICON_PNG).expect("bundled icon"))),
+        // Every launch opens at the same size in the middle of the screen, ignoring last session's window.
+        centered: true,
+        persist_window: false,
         ..Default::default()
     }
 }
@@ -1064,6 +1197,24 @@ pub fn run() -> eframe::Result {
 #[cfg(all(target_os = "android", feature = "android"))]
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    // Android has no usable $HOME or /tmp for apps: point Donat's data, temp files and fallback
+    // download folder at the app's own storage before anything reads them.
+    let internal = app.internal_data_path();
+    let external = app.external_data_path();
+    // SAFETY: runs first, before Donat starts any thread that reads the environment.
+    unsafe {
+        if let Some(d) = &internal {
+            if std::env::var_os("DONAT_HOME").is_none() {
+                std::env::set_var("DONAT_HOME", d.join("donat"));
+            }
+            let tmp = d.join("tmp");
+            let _ = std::fs::create_dir_all(&tmp);
+            std::env::set_var("TMPDIR", tmp);
+        }
+        if let Some(e) = external.or(internal) {
+            std::env::set_var("DONAT_ANDROID_FILES", e);
+        }
+    }
     let mut opts = native_options();
     opts.android_app = Some(app);
     let _ = eframe::run_native("Donat", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))));

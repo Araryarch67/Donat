@@ -12,9 +12,25 @@ pub fn data_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".donat")
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn default_download_dir() -> PathBuf {
     dirs::download_dir().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Downloads")).join("Donat")
 }
+
+/// Android: the shared Download/Donat folder when the system lets Donat write there (Android 11+
+/// does for its own files), else the app's own external folder, which always works.
+#[cfg(target_os = "android")]
+pub fn default_download_dir() -> PathBuf {
+    let shared = PathBuf::from("/storage/emulated/0/Download/Donat");
+    let probe = shared.join(".donat-write-test");
+    if std::fs::create_dir_all(&shared).is_ok() && std::fs::write(&probe, b"").is_ok() {
+        let _ = std::fs::remove_file(probe);
+        return shared;
+    }
+    std::env::var("DONAT_ANDROID_FILES").map(PathBuf::from).unwrap_or_else(|_| data_dir()).join("Donat")
+}
+
+
 
 fn read_json<T: DeserializeOwned + Default>(p: &Path) -> T {
     std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
@@ -92,7 +108,14 @@ impl Config {
         data_dir().join("config.json")
     }
     pub fn load() -> Self {
-        read_json(&Self::path())
+        let mut c: Self = read_json(&Self::path());
+        // A relative folder (old mobile builds saved "./Donat") never works. Android also resets a
+        // folder it can't create; desktops keep theirs, which may be an unplugged drive.
+        let usable_dir = |p: &Path| p.is_absolute() && (!cfg!(target_os = "android") || std::fs::create_dir_all(p).is_ok());
+        if !usable_dir(&c.download_dir) {
+            c.download_dir = default_download_dir();
+        }
+        c
     }
     pub fn save(&self) -> Result<()> {
         write_json(&Self::path(), self)

@@ -76,6 +76,13 @@ pub struct ToolsState {
     wa_pick: std::collections::BTreeSet<String>,
 }
 
+impl ToolsState {
+    /// Back gesture: from a tool back to the tool grid.
+    pub fn back(&mut self) -> bool {
+        self.open.take().is_some()
+    }
+}
+
 impl Default for ToolsState {
     fn default() -> Self {
         ToolsState {
@@ -583,8 +590,25 @@ fn whatsapp(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
     let out = app.cfg.download_dir.join("WhatsApp");
     // Android: statuses you viewed are already on the phone, no login needed.
     // shortcut: rescans the folder every frame; cache it if the status folder gets large.
+    let phone = cfg!(any(target_os = "android", target_os = "ios"));
+    #[cfg(target_os = "android")]
+    if !crate::android::has_storage_access() {
+        w::section(ui, &th, "Status on this phone");
+        w::empty_state(ui, &th, "Allow access to WhatsApp's folder", "Android keeps statuses in WhatsApp's media folder. Turn on \"Allow access to manage all files\" for Donat, then come back.");
+        if w::primary_icon(ui, &th, ICON_FOLDER_OPEN, "Allow access").clicked() {
+            crate::android::request_storage_access();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1)); // notice the grant on return
+        return;
+    }
     let local = crate::whatsapp::status_files();
-    if !crate::whatsapp::status_folders().is_empty() {
+    let folders = crate::whatsapp::status_folders();
+    if phone && folders.is_empty() {
+        w::section(ui, &th, "Status on this phone");
+        w::empty_state(ui, &th, "No WhatsApp status folder", "Install WhatsApp or WhatsApp Business and view a few statuses; they show up here.");
+        return;
+    }
+    if !folders.is_empty() {
         w::section(ui, &th, "Status on this phone");
         if local.is_empty() {
             ui.label(RichText::new("Open a few statuses in WhatsApp first; they appear here.").color(th.text2));
@@ -616,7 +640,7 @@ fn whatsapp(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
                 }
             }
         }
-        if cfg!(any(target_os = "android", target_os = "ios")) {
+        if phone {
             return;
         }
     }

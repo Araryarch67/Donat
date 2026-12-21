@@ -37,6 +37,10 @@ pub struct HomeState {
 }
 
 impl HomeState {
+    pub fn back(&mut self) -> bool {
+        self.viewer.take().is_some()
+    }
+
     pub fn offer_clipboard(&mut self, text: &str) {
         if text == self.last_clip {
             return;

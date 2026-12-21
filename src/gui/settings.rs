@@ -20,6 +20,14 @@ pub struct SettingsState {
     confirm_reset: bool,
 }
 
+impl SettingsState {
+    pub fn back(&mut self) -> bool {
+        let open = self.import_for.is_some() || self.confirm_reset;
+        (self.import_for, self.confirm_reset) = (None, false);
+        open
+    }
+}
+
 pub fn can_login() -> bool {
     cfg!(not(any(target_os = "android", target_os = "ios")))
 }
@@ -226,7 +234,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                     let servers = p.servers();
                     if !servers.is_empty() {
                         let cur = app.cfg.server_for(p.id());
-                        egui::ComboBox::from_id_salt(("srv", p.id())).width(150.0).selected_text(servers.iter().find(|s| s.0 == cur).map(|s| s.1).unwrap_or("Auto")).show_ui(ui, |ui| {
+                        // Short name in the box ("Auto", "Server 1"); the full explanation stays in the list,
+                        // so the row never grows past a phone's width.
+                        let short = servers.iter().find(|s| s.0 == cur).map(|s| s.1).unwrap_or("Auto").split(" (").next().unwrap_or("Auto");
+                        egui::ComboBox::from_id_salt(("srv", p.id())).width(96.0).truncate().selected_text(short).show_ui(ui, |ui| {
                             for (id, label) in servers {
                                 if ui.selectable_label(cur == *id, *label).clicked() {
                                     app.cfg.servers.insert(p.id().into(), id.to_string());

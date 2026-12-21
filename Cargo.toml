@@ -55,6 +55,11 @@ which = "8.0.7"
 wry = "0.58.2"
 
 # Mobile: rustls avoids cross-compiling OpenSSL.
+# Android: clipboard, window insets and app folders through JNI.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 winit = { version = "0.30.13", default-features = false, features = ["android-native-activity"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "gzip", "brotli", "deflate", "json", "charset", "http2"] }

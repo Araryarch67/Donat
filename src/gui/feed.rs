@@ -59,6 +59,18 @@ pub struct FeedState {
     bulk: Option<Task<(Vec<MediaInfo>, Vec<String>)>>,
 }
 
+impl FeedState {
+    /// Back gesture: closes the post popup, then leaves an open profile.
+    pub fn back(&mut self) -> bool {
+        if self.detail.take().is_some() {
+            self.player.reset();
+            self.slide = 0;
+            return true;
+        }
+        false
+    }
+}
+
 impl Default for FeedState {
     fn default() -> Self {
         FeedState {

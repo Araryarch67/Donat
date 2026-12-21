@@ -68,6 +68,11 @@ jobs:
 
           [[package.metadata.android.uses_permission]]
           name = "android.permission.WRITE_EXTERNAL_STORAGE"
+
+          # Android 11+: WhatsApp statuses live in Android/media/com.whatsapp, readable only with
+          # "All files access", which Donat asks for from the WhatsApp tool.
+          [[package.metadata.android.uses_permission]]
+          name = "android.permission.MANAGE_EXTERNAL_STORAGE"
           TOML
       - name: Signing key
         # A fixed key from secrets lets new APKs install over old ones; without it each build gets a fresh key.

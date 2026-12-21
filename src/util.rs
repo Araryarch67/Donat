@@ -479,7 +479,11 @@ mod tests {
 pub fn clipboard_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "android")]
+pub fn clipboard_text() -> Option<String> {
+    crate::android::clipboard_get()
+}
+#[cfg(target_os = "ios")]
 pub fn clipboard_text() -> Option<String> {
     None
 }

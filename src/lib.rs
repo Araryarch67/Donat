@@ -17,6 +17,8 @@ pub mod scribd;
 pub mod store;
 pub mod tools;
 pub mod util;
+#[cfg(target_os = "android")]
+pub mod android;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod webview_login;
 pub mod whatsapp;

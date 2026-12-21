@@ -48,6 +48,23 @@ pub struct LibraryState {
 }
 
 impl LibraryState {
+    /// Back gesture: closes the top dialog or leaves selection mode. False when nothing was open.
+    pub fn back(&mut self) -> bool {
+        if self.pick_album || self.album_name.is_some() || self.confirm_delete {
+            (self.pick_album, self.album_name, self.confirm_delete) = (false, None, false);
+            self.pending.clear();
+        } else if self.select || self.h_select {
+            (self.select, self.h_select) = (false, false);
+            self.selected.clear();
+            self.h_selected.clear();
+        } else if self.album.is_some() {
+            self.album = None;
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub fn reset(&mut self) {
         self.files = None;
     }
@@ -719,21 +736,20 @@ pub fn history(app: &mut App, ui: &mut Ui) {
                 ui.spacing_mut().interact_size.y = 16.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    match platform {
-                        Some(p) => {
-                            let (lr, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                            w::paint_logo(ui, lr, p, th.text2);
-                            ui.label(RichText::new(p.name()).size(12.5).color(th.text2));
-                        }
-                        None => {
-                            ui.label(RichText::new(&e.platform).size(12.5).color(th.text2));
-                        }
+                    if let Some(p) = platform {
+                        let (lr, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                        w::paint_logo(ui, lr, p, th.text2);
                     }
+                    // One truncated line, so narrow screens cut it instead of running under the menu.
+                    let name = platform.map(|p| p.name().to_string()).unwrap_or_else(|| e.platform.clone());
                     let time = when.map(|d| d.format("%H:%M").to_string()).unwrap_or_default();
-                    ui.label(RichText::new(format!("·  {}  ·  {time}", human_bytes(e.size))).size(12.5).color(th.text2));
+                    let font = egui::FontId::proportional(12.5);
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(&format!("{name}  ·  {}  ·  {time}", human_bytes(e.size)), 0.0, egui::TextFormat::simple(font.clone(), th.text2));
                     if !exists {
-                        ui.label(RichText::new("·  file missing").size(12.5).color(th.error));
+                        job.append("  ·  file missing", 0.0, egui::TextFormat::simple(font, th.error));
                     }
+                    ui.add(egui::Label::new(job).truncate());
                 });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

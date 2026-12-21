@@ -228,10 +228,23 @@ fn apply(s: &mut State, v: &serde_json::Value) {
 }
 
 /// WhatsApp on Android keeps statuses you have viewed as plain files in a hidden `.Statuses`
-/// folder (regular and Business). Desktop WhatsApp has no such folder, so this finds nothing there.
+/// folder: under Android/media since WhatsApp 2.21 (Android 11 scoped storage), in the storage root
+/// before that. Regular and Business, and the "dual apps" copy (user 999 on Xiaomi and others).
+/// Desktop WhatsApp has no such folder, so this finds nothing there.
 pub fn status_folders() -> Vec<PathBuf> {
-    let roots = ["/storage/emulated/0/Android/media/com.whatsapp/WhatsApp", "/storage/emulated/0/Android/media/com.whatsapp.w4b/WhatsApp Business", "/storage/emulated/0/WhatsApp", "/storage/emulated/0/WhatsApp Business"];
-    roots.iter().map(|r| Path::new(r).join("Media/.Statuses")).filter(|p| p.is_dir()).collect()
+    let mut out = Vec::new();
+    for user in ["/storage/emulated/0", "/storage/emulated/999"] {
+        for app in ["WhatsApp", "WhatsApp Business"] {
+            let pkg = if app == "WhatsApp" { "com.whatsapp" } else { "com.whatsapp.w4b" };
+            for root in [format!("{user}/Android/media/{pkg}/{app}"), format!("{user}/{app}")] {
+                let d = Path::new(&root).join("Media/.Statuses");
+                if d.is_dir() {
+                    out.push(d);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Photos and videos in the status folders, newest first.

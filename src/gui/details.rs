@@ -55,7 +55,11 @@ fn resolution(w: u32, h: u32) -> String {
 /// Facts that need the file opened: image size, PDF pages, or what ffmpeg reports.
 fn media_info(p: &Path, kind: &str) -> Rows {
     match kind {
-        "image" => image::image_dimensions(p).map(|(w, h)| vec![("Resolution", resolution(w, h)), ("Megapixels", format!("{:.1} MP", (w * h) as f64 / 1e6))]).unwrap_or_default(),
+        "image" => image::image_dimensions(p)
+            .ok()
+            .or_else(|| crate::imaging::open_any(p).ok().map(|i| (i.width(), i.height()))) // AVIF, HEIC, JPEG XL
+            .map(|(w, h)| vec![("Resolution", resolution(w, h)), ("Megapixels", format!("{:.1} MP", (w as f64 * h as f64) / 1e6))])
+            .unwrap_or_default(),
         "pdf" => std::fs::read(p).ok().and_then(|b| hayro::hayro_syntax::Pdf::new(b).ok()).map(|pdf| vec![("Pages", pdf.pages().len().to_string())]).unwrap_or_default(),
         "video" | "audio" => {
             let out = std::process::Command::new(crate::download::ffmpeg()).args(["-hide_banner", "-i"]).arg(p).stdin(std::process::Stdio::null()).output();
@@ -251,13 +255,20 @@ pub fn modal(app: &mut App, ctx: &egui::Context, albums_of: &[String]) -> Option
                 let pw = (width - 40.0) * 0.55;
                 preview(ui, app, Vec2::new(pw, body_h.min(560.0)));
                 ui.add_space(20.0);
-                ui.vertical(|ui| {
-                    egui::ScrollArea::vertical().id_salt("details_info").max_height(body_h).auto_shrink([false, true]).show(ui, |ui| info(ui));
+                // Fixed width: letting it follow the content made wrapped text re-flow every frame (jitter).
+                let iw = (width - 40.0 - pw - 20.0).floor();
+                ui.allocate_ui_with_layout(Vec2::new(iw, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(iw);
+                    egui::ScrollArea::vertical().id_salt("details_info").max_height(body_h).max_width(iw).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.set_width(iw - 12.0);
+                        info(ui)
+                    });
                 });
             });
         } else {
             egui::ScrollArea::vertical().id_salt("details_info").max_height(body_h).auto_shrink([false, true]).show(ui, |ui| {
-                preview(ui, app, Vec2::new(width - 40.0, (body_h * 0.4).clamp(160.0, 300.0)));
+                ui.set_width(width - 52.0);
+                preview(ui, app, Vec2::new(width - 52.0, (body_h * 0.4).clamp(160.0, 300.0)));
                 ui.add_space(14.0);
                 info(ui);
             });

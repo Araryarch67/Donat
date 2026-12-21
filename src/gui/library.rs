@@ -339,16 +339,25 @@ pub fn gallery(app: &mut App, ui: &mut Ui) {
             }
             w::a11y(ui, &th, &resp, egui::Role::Button, name, app.library.select.then_some(sel), 12.0);
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if resp.clicked() {
+            if resp.double_clicked() && !app.library.select {
+                app.details.open = None;
+                if let Err(e) = w::open_path(&f.path) {
+                    app.toast(e, true);
+                }
+            } else if resp.clicked() {
                 if app.library.select {
                     if !app.library.selected.remove(&f.path) {
                         app.library.selected.insert(f.path.clone());
                     }
-                } else if let Err(e) = w::open_path(&f.path) {
-                    app.toast(e, true);
+                } else {
+                    app.details.show(f.clone(), &ctx);
                 }
             }
+            let mut details = false;
             resp.context_menu(|ui| {
+                if ui.button("Details").clicked() {
+                    details = true;
+                }
                 if ui.button("Open").clicked() {
                     let _ = w::open_path(&f.path);
                 }
@@ -369,10 +378,25 @@ pub fn gallery(app: &mut App, ui: &mut Ui) {
                     }
                 });
             });
+            if details {
+                app.details.show(f.clone(), &ctx);
+            }
         }
         ui.add_space(gap);
     }
 
+    if let Some(f) = std::env::var("DONAT_OPEN_DETAILS").ok().and_then(|n| n.parse::<usize>().ok()).and_then(|n| list.get(n)) {
+        if app.details.open.is_none() && app.library.album_name.is_none() {
+            app.details.show(f.clone(), &ctx); // screenshot harness
+        }
+    }
+    if let Some(open) = app.details.open.as_ref().map(|f| f.path.clone()) {
+        let of: Vec<String> = albums(app).iter().filter(|a| a.files.contains(&open)).map(|a| a.name.clone()).collect();
+        if let Some(p) = super::details::modal(app, &ctx, &of) {
+            app.library.pending = vec![p];
+            app.library.pick_album = true;
+        }
+    }
     match menu_add {
         Some((Some(i), p)) => add_to_album(app, i, vec![p]),
         Some((None, p)) => {

@@ -84,7 +84,7 @@ pub fn change_fps(input: &Path, fps: u32) -> Result<PathBuf> {
 
 /// format: jpg | png | webp (lossless) | bmp; quality 1-100 (JPEG); scale 0.1-4.0.
 pub fn convert_image(input: &Path, format: &str, quality: u8, scale: f32) -> Result<PathBuf> {
-    let img = image::open(input)?;
+    let img = crate::imaging::open_any(input)?;
     let img = if (scale - 1.0).abs() > 0.01 {
         let s = scale.clamp(0.05, 8.0);
         img.resize(((img.width() as f32 * s).round() as u32).max(1), ((img.height() as f32 * s).round() as u32).max(1), image::imageops::FilterType::Lanczos3)

@@ -72,7 +72,12 @@ fn load(src: &str) -> Option<ColorImage> {
             // "full:<url>" asks for a large copy (photo carousel) instead of a grid thumbnail.
             let (url, max) = src.strip_prefix("full:").map_or((src, MAX_SIDE), |u| (u, 1440));
             let raw = fetch_bytes(url)?;
-            let img = image::load_from_memory(&raw).ok()?;
+            let img = match image::load_from_memory(&raw) {
+                Ok(i) => i,
+                // Local AVIF/HEIC/JPEG XL files: decode through the editors' fallback.
+                Err(_) if !url.starts_with("http") => crate::imaging::open_any(std::path::Path::new(url)).ok()?,
+                Err(_) => return None,
+            };
             let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };
             let jpg = crate::pdf::encode_jpeg(&img, 85).ok()?;
             let _ = std::fs::create_dir_all(cache_dir());

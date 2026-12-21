@@ -23,7 +23,7 @@ Donat saves videos, audio and photos from a link or from a whole profile. It run
 - **Paste and download.** Detects the platform and lists every available quality. Batch mode accepts many links at once.
 - **Profiles.** Browse a creator's posts in a native-style feed, with inline video playback and swipeable photo posts.
 - **Fast transfers.** Large files are fetched over parallel connections, and a Downloads page shows live progress.
-- **Gallery and albums.** Everything you save lands in one Gallery. Group files into your own albums without moving them.
+- **Gallery and albums.** Everything you save lands in one Gallery, with full file details: location, size, type, resolution, duration and codecs. Group files into your own albums without moving them.
 - **16 built-in tools.** Background removal, chroma key and twibbon frames, plus video, audio, image, PDF and lookup utilities.
 - **Private by design.** Sign-in sessions stay on your device and are sent only to the platform they belong to.
 - **Automatic updates.** New releases are detected on launch and installed in one click.
@@ -90,7 +90,7 @@ WhatsApp profile photos and statuses are available from **Tools**.
 | Anime Scene Search | Identify the anime title, episode and scene from a screenshot. |
 | WhatsApp | Save contacts' profile photos and statuses. |
 
-Results from every tool are saved to the Gallery.
+Image tools open JPEG, PNG, WebP, GIF, BMP, TIFF, ICO, TGA, QOI and more directly. AVIF, HEIC/HEIF and JPEG XL open through FFmpeg. Results from every tool are saved to the Gallery.
 
 AI models are not bundled with the app. Each model downloads the first time you use it.
 

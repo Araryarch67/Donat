@@ -101,7 +101,7 @@ impl Default for ToolsState {
 }
 
 const VIDEO: &[&str] = crate::files::VIDEO;
-const IMAGES: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff"];
+const IMAGES: &[&str] = crate::imaging::IMAGE_EXTS;
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let th = app.theme;

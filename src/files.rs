@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 pub const VIDEO: &[&str] = &["mp4", "mkv", "webm", "mov", "m4v", "avi", "flv", "ts", "3gp"];
 pub const AUDIO: &[&str] = &["mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "weba"];
-pub const IMAGE: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic"];
+pub const IMAGE: &[&str] = &["jpg", "jpeg", "jfif", "png", "webp", "gif", "bmp", "avif", "heic", "heif", "jxl", "tif", "tiff"];
 
 pub fn ext_of(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()

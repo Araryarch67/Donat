@@ -137,7 +137,7 @@ impl Default for ImageState {
     }
 }
 
-const IMAGES: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp"];
+const IMAGES: &[&str] = crate::imaging::IMAGE_EXTS;
 
 fn pick_image(ui: &Ui) -> Option<PathBuf> {
     let dropped = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| IMAGES.contains(&crate::files::ext_of(p).as_str())));

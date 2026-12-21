@@ -1,7 +1,7 @@
 //! Image editing core: colour keying, masks, twibbon compositing and on-device AI models
 //! (background removal). Models are downloaded on first use into `~/.donat/models`.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use image::{GrayImage, Luma, RgbaImage};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -11,8 +11,40 @@ use std::sync::Mutex;
 // shortcut: edits happen at most 2048 px on the long side; keep full size if users need print quality.
 pub const MAX_SIDE: u32 = 2048;
 
+/// Still-image types the editors accept. `image` decodes most of them; AVIF, HEIC/HEIF and
+/// JPEG XL go through ffmpeg.
+pub const IMAGE_EXTS: &[&str] = &[
+    "jpg", "jpeg", "jfif", "png", "webp", "avif", "heic", "heif", "jxl", "gif", "bmp", "tif", "tiff", "ico", "tga", "qoi", "pnm", "ppm", "pgm", "pbm", "dds", "exr", "hdr",
+];
+
+/// Opens any supported image, trusting the file's contents over its extension.
+pub fn open_any(path: &std::path::Path) -> Result<image::DynamicImage> {
+    let direct = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(anyhow::Error::from).and_then(|r| r.decode().map_err(anyhow::Error::from));
+    direct.or_else(|e| via_ffmpeg(path).map_err(|f| anyhow!("Could not open {}: {e}. {f}", path.display())))
+}
+
+/// Decodes one frame to a temporary PNG with ffmpeg (AVIF, HEIC, JPEG XL and other types `image` lacks).
+fn via_ffmpeg(path: &std::path::Path) -> Result<image::DynamicImage> {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let tmp = std::env::temp_dir().join(format!("donat-decode-{}-{nanos}.png", std::process::id()));
+    let out = std::process::Command::new(crate::download::ffmpeg())
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(path)
+        .args(["-frames:v", "1"])
+        .arg(&tmp)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|_| anyhow!("Install ffmpeg to open this image type."))?;
+    let img = image::open(&tmp);
+    let _ = std::fs::remove_file(&tmp);
+    match img {
+        Ok(i) if out.status.success() => Ok(i),
+        _ => bail!("ffmpeg could not read it either: {}", String::from_utf8_lossy(&out.stderr).trim()),
+    }
+}
+
 pub fn load(path: &std::path::Path) -> Result<RgbaImage> {
-    let img = image::open(path).with_context(|| format!("Could not open {}", path.display()))?;
+    let img = open_any(path)?;
     let img = if img.width().max(img.height()) > MAX_SIDE { img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Lanczos3) } else { img };
     Ok(img.to_rgba8())
 }
@@ -296,6 +328,31 @@ pub fn segment(m: Model, img: &RgbaImage) -> Result<GrayImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_by_content_not_extension() {
+        let d = std::env::temp_dir().join(format!("donat-open-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("photo.png"); // really a WebP
+        image::RgbaImage::from_pixel(8, 6, image::Rgba([10, 200, 30, 255])).save_with_format(&p, image::ImageFormat::WebP).unwrap();
+        assert_eq!(open_any(&p).unwrap().width(), 8);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Needs ffmpeg with AVIF (libdav1d/libaom) support on PATH.
+    #[test]
+    #[ignore]
+    fn opens_avif_through_ffmpeg() {
+        let d = std::env::temp_dir().join(format!("donat-avif-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let src = d.join("in.png");
+        image::RgbaImage::from_pixel(16, 12, image::Rgba([200, 30, 30, 255])).save(&src).unwrap();
+        let avif = d.join("in.avif");
+        let ok = std::process::Command::new(crate::download::ffmpeg()).args(["-loglevel", "error", "-y", "-i"]).arg(&src).arg(&avif).status().unwrap().success();
+        assert!(ok, "ffmpeg could not write AVIF");
+        assert_eq!(open_any(&avif).unwrap().width(), 16);
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn keying_and_hole() {

@@ -2,6 +2,7 @@
 //! settings/history buttons, media-link card with Paste + Analyze, bottom navigation.
 //! Styled with Material 3 tokens (shapes, tonal surfaces, switches) on the app palettes.
 
+mod details;
 mod downloads;
 mod update;
 pub(crate) mod feed;
@@ -327,6 +328,7 @@ pub struct App {
     pub image: image_tools::ImageState,
     pub downloads: downloads::DownloadsState,
     pub update: update::UpdateState,
+    pub details: details::DetailsState,
     pub settings: settings::SettingsState,
     /// PIN accepted this session.
     pub unlocked: bool,
@@ -358,6 +360,7 @@ impl App {
             image: Default::default(),
             downloads: Default::default(),
             update: Default::default(),
+            details: Default::default(),
             settings: Default::default(),
             unlocked: false,
             last_clip_check: Instant::now() - Duration::from_secs(10),

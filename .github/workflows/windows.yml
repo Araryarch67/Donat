@@ -33,6 +33,13 @@ jobs:
           mkdir -p dist
           cp target/release/donat-gui.exe "dist/Donat-${TAG}-windows-x64.exe"
           cp target/release/donat.exe "dist/donat-cli-${TAG}-windows-x64.exe"
+      - name: Compress executables
+        # UPX: much smaller download; the program unpacks itself in memory when it starts.
+        uses: crazy-max/ghaction-upx@v3
+        with:
+          version: latest
+          files: dist/*
+          args: --best --lzma
       - uses: actions/upload-artifact@v4
         with:
           name: windows

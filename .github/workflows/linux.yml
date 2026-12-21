@@ -38,6 +38,13 @@ jobs:
           cp target/release/donat-gui "dist/Donat-${TAG}-linux-x64"
           cp target/release/donat "dist/donat-cli-${TAG}-linux-x64"
           chmod +x dist/*
+      - name: Compress executables
+        # UPX: much smaller download; the program unpacks itself in memory when it starts.
+        uses: crazy-max/ghaction-upx@v3
+        with:
+          version: latest
+          files: dist/*
+          args: --best --lzma
       - uses: actions/upload-artifact@v4
         with:
           name: linux

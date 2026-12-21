@@ -375,6 +375,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     w::card(ui, &th, |ui| {
         ui.label(RichText::new(format!("Donat {}", crate::VERSION)).family(super::medium()));
         ui.label(RichText::new("GPL-3.0").color(th.text2));
+        let label = if app.update.available() { "Update available" } else { "Check for updates" };
+        if w::tonal(ui, &th, label).clicked() {
+            app.page = super::Page::Updates;
+        }
         ui.label(RichText::new("Supports 20 platforms with profile browsing, a CLI and an MCP server for AI agents (`donat mcp`).").size(super::TYPE_BODY));
     });
 

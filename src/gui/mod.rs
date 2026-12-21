@@ -3,6 +3,7 @@
 //! Styled with Material 3 tokens (shapes, tonal surfaces, switches) on the app palettes.
 
 mod downloads;
+mod update;
 pub(crate) mod feed;
 mod home;
 mod i18n;
@@ -33,6 +34,7 @@ pub enum Page {
     Downloads,
     History,
     Settings,
+    Updates,
 }
 
 /// Result slot filled by a background thread.
@@ -324,6 +326,7 @@ pub struct App {
     pub tools: tools_page::ToolsState,
     pub image: image_tools::ImageState,
     pub downloads: downloads::DownloadsState,
+    pub update: update::UpdateState,
     pub settings: settings::SettingsState,
     /// PIN accepted this session.
     pub unlocked: bool,
@@ -343,7 +346,7 @@ impl App {
         let theme = Theme::from_cfg(&cfg);
         theme.apply(&cc.egui_ctx);
         let tr = std::rc::Rc::new(I18n::new(&cfg.language));
-        App {
+        let mut app = App {
             page: Page::Home,
             thumbs: thumbs::Thumbs::new(&cc.egui_ctx),
             jobs: jobs::Jobs::default(),
@@ -354,6 +357,7 @@ impl App {
             tools: Default::default(),
             image: Default::default(),
             downloads: Default::default(),
+            update: Default::default(),
             settings: Default::default(),
             unlocked: false,
             last_clip_check: Instant::now() - Duration::from_secs(10),
@@ -364,7 +368,12 @@ impl App {
             theme,
             tr,
             cfg,
+        };
+        // One quiet check per launch; the screenshot harness stays offline unless it opens Updates.
+        if std::env::var("DONAT_SCREENSHOT").map_or(true, |v| v.contains(",updates")) {
+            app.update.start_check(&cc.egui_ctx);
         }
+        app
     }
 
     pub fn toast(&mut self, text: impl Into<String>, error: bool) {
@@ -419,6 +428,7 @@ impl App {
             Page::Downloads => (self.t("nav-downloads", "Downloads"), "Live progress of everything you are saving.".into()),
             Page::History => (self.t("nav-history", "History"), self.t("history-desc", "Your recent downloads")),
             Page::Settings => (self.t("nav-settings", "Settings"), self.t("settings-desc", "Configure your experience")),
+            Page::Updates => ("Updates".into(), "Get the newest Donat from GitHub.".into()),
         };
         let size = match (form, self.page == Page::Home) {
             (Form::Desktop, true) => 72.0,
@@ -591,6 +601,8 @@ impl App {
             ui.add_space(20.0);
             let label = self.t("nav-settings", "Settings");
             self.side_item(ui, Page::Settings, ICON_SETTINGS, &label);
+            let label = if self.update.available() { "Update available" } else { "Updates" };
+            self.side_item(ui, Page::Updates, ICON_SYSTEM_UPDATE_ALT, label);
             let active = self.jobs.active();
             if active > 0 {
                 ui.add_space(8.0);
@@ -684,6 +696,7 @@ impl App {
                 "history" => Page::History,
                 "downloads" => Page::Downloads,
                 "settings" => Page::Settings,
+                "updates" => Page::Updates,
                 _ => Page::Home,
             };
             if let Some(key) = page.strip_prefix("tools:") {
@@ -757,6 +770,9 @@ impl eframe::App for App {
             self.library.refresh();
         }
         settings::poll(self);
+        if self.update.poll() && self.page != Page::Updates {
+            self.toast("A new Donat version is available: open Updates.", false);
+        }
         self.clipboard_watch(&ctx);
         let th = self.theme;
 
@@ -825,6 +841,7 @@ impl eframe::App for App {
                                 Page::Downloads => downloads::show(self, ui),
                                 Page::Tools => tools_page::show(self, ui),
                                 Page::Settings => settings::show(self, ui),
+                                Page::Updates => update::show(self, ui),
                             }
                             ui.add_space(24.0);
                         });
@@ -873,7 +890,17 @@ fn single_instance() -> Option<Option<std::net::TcpListener>> {
     if std::env::var("DONAT_SCREENSHOT").is_ok() {
         return Some(None); // the screenshot harness may run next to a real window
     }
-    match std::net::TcpListener::bind(("127.0.0.1", INSTANCE_PORT)) {
+    // After an update the old copy is still quitting: give it a few seconds to free the port.
+    let tries = if std::env::var("DONAT_RESTART").is_ok() { 50 } else { 1 };
+    let mut bound = std::net::TcpListener::bind(("127.0.0.1", INSTANCE_PORT));
+    for _ in 1..tries {
+        if bound.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        bound = std::net::TcpListener::bind(("127.0.0.1", INSTANCE_PORT));
+    }
+    match bound {
         Ok(l) => Some(Some(l)),
         Err(_) => {
             let addr = std::net::SocketAddr::from(([127, 0, 0, 1], INSTANCE_PORT));
@@ -891,6 +918,7 @@ pub fn run() -> eframe::Result {
     let Some(listener) = single_instance() else {
         return Ok(());
     };
+    update::cleanup_old();
     eframe::run_native(
         "Donat",
         native_options(),

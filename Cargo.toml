@@ -61,5 +61,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["blocking"
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+# Smaller download: whole-program LTO in one unit drops unused code (slower release builds only).
+lto = "fat"
+codegen-units = 1
 strip = true

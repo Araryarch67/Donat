@@ -373,7 +373,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     // About
     w::section(ui, &th, &t("label-about", "About"));
     w::card(ui, &th, |ui| {
-        ui.label(RichText::new(format!("Donat {}", crate::VERSION)).family(super::medium()));
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::new((app.logo.id(), egui::Vec2::splat(48.0))).corner_radius(24.0));
+            ui.label(RichText::new(format!("Donat {}", crate::VERSION)).family(super::medium()).size(super::TYPE_HEADING));
+        });
         ui.label(RichText::new("GPL-3.0").color(th.text2));
         let label = if app.update.available() { "Update available" } else { "Check for updates" };
         if w::tonal(ui, &th, label).clicked() {

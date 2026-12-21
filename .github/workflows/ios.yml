@@ -36,6 +36,7 @@ jobs:
           app="Payload/Donat.app"
           mkdir -p dist "$app"
           cp target/aarch64-apple-ios/release/donat-gui "$app/donat-gui"
+          cp assets/ios/*.png "$app/"
           cat > "$app/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -50,6 +51,14 @@ jobs:
             <key>MinimumOSVersion</key><string>15.0</string>
             <key>LSRequiresIPhoneOS</key><true/>
             <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
+            <key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict>
+              <key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array>
+              <key>CFBundleIconName</key><string>AppIcon</string>
+            </dict></dict>
+            <key>CFBundleIcons~ipad</key><dict><key>CFBundlePrimaryIcon</key><dict>
+              <key>CFBundleIconFiles</key><array><string>AppIcon60x60</string><string>AppIcon76x76</string><string>AppIcon83.5x83.5</string></array>
+              <key>CFBundleIconName</key><string>AppIcon</string>
+            </dict></dict>
             <key>UILaunchScreen</key><dict/>
             <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
           </dict></plist>

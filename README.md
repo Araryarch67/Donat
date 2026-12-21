@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/brand/icon-256.png" alt="Donat logo" width="128">
+
 # Donat
 
 A fast, private media downloader for 20 platforms.

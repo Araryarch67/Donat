@@ -315,6 +315,8 @@ pub struct Toast {
 
 pub struct App {
     pub page: Page,
+    /// The Donat mascot, drawn as a round avatar next to the wordmark.
+    pub logo: egui::TextureHandle,
     pub cfg: Config,
     pub theme: Theme,
     pub tr: std::rc::Rc<I18n>,
@@ -337,6 +339,8 @@ pub struct App {
     shot_at: Option<Instant>,
     /// Page shown and when it was entered, for the enter transition.
     entered: (Page, Instant),
+    /// Launch splash: when it started, and the large icon it shows (dropped once it ends).
+    splash: Option<(Instant, egui::TextureHandle)>,
     applied: (bool, String),
 }
 
@@ -350,6 +354,7 @@ impl App {
         let tr = std::rc::Rc::new(I18n::new(&cfg.language));
         let mut app = App {
             page: Page::Home,
+            logo: load_logo(&cc.egui_ctx),
             thumbs: thumbs::Thumbs::new(&cc.egui_ctx),
             jobs: jobs::Jobs::default(),
             toasts: vec![],
@@ -367,6 +372,8 @@ impl App {
             frames: 0,
             shot_at: None,
             entered: (Page::Home, Instant::now()),
+            // The screenshot harness skips the splash unless it asks for it with DONAT_SPLASH_AT.
+            splash: (std::env::var("DONAT_SCREENSHOT").is_err() || std::env::var("DONAT_SPLASH_AT").is_ok()).then(|| (Instant::now(), load_png(&cc.egui_ctx, "donat-splash", SPLASH_JPG))),
             applied: (cfg.dark, cfg.palette.clone()),
             theme,
             tr,
@@ -400,8 +407,7 @@ impl App {
         // Top bar (wordmark, status, settings) lives in the sidebar on desktop.
         if form != Form::Desktop {
         ui.horizontal(|ui| {
-            // Wordmark only: the name, set in the display serif.
-            let resp = ui.add(egui::Label::new(egui::RichText::new("Donat").size(22.0).family(display()).color(th.text)).sense(egui::Sense::click()));
+            let resp = self.brand(ui, 30.0, 22.0);
             widgets::a11y(ui, &th, &resp, egui::Role::Link, "Donat home", None, 0.0);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.page = Page::Home;
@@ -579,11 +585,96 @@ impl App {
         });
     }
 
+    /// Launch splash, editorial style: the mascot fills the window, darkened toward the bottom,
+    /// with the wordmark set large at the bottom-left and a hairline progress bar on the edge.
+    /// It eases in, then fades into the app. Clicks are swallowed while it shows.
+    fn splash(&mut self, ctx: &egui::Context) {
+        const TOTAL: f32 = 1.8;
+        let Some((start, tex)) = &self.splash else { return };
+        let t = std::env::var("DONAT_SPLASH_AT").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| start.elapsed().as_secs_f32());
+        if t >= TOTAL {
+            self.splash = None;
+            return;
+        }
+        let th = self.theme;
+        let fade = 1.0 - ease(t, 1.4, TOTAL);
+        let rect = ctx.content_rect();
+        let phone = rect.width() < 600.0;
+        egui::Area::new(egui::Id::unique("donat_splash")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+            ui.allocate_rect(rect, egui::Sense::click_and_drag());
+            let p = ui.painter_at(rect);
+            p.rect_filled(rect, 0, th.bg.gamma_multiply(fade));
+            // Cover-fit with a slow settle from 106% to 100%.
+            let [w, h] = tex.resolution().map(|v| v as f32);
+            let s = (rect.width() / w).max(rect.height() / h) * (1.06 - 0.06 * ease(t, 0.0, 1.4));
+            // Desktop: the mascot sits right of centre so the wordmark has the left side.
+            let shift = if phone { 0.0 } else { rect.width() * 0.16 };
+            let s = if phone { s } else { s.max(rect.width() * 0.9 / w) };
+            let img = egui::Rect::from_center_size(rect.center() + Vec2::new(shift, -rect.height() * 0.04), Vec2::new(w, h) * s);
+            p.image(tex.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(ease(t, 0.0, 0.5) * fade));
+            // Shade: clear at the top, the app background at the bottom.
+            let top = rect.top() + rect.height() * if phone { 0.35 } else { 0.25 };
+            let mut mesh = egui::Mesh::default();
+            let clear = Color32::from_rgba_unmultiplied(th.bg.r(), th.bg.g(), th.bg.b(), 0);
+            let solid = th.bg.gamma_multiply(fade);
+            for (pos, col) in [(egui::pos2(rect.left(), top), clear), (egui::pos2(rect.right(), top), clear), (rect.right_bottom(), solid), (rect.left_bottom(), solid)] {
+                mesh.colored_vertex(pos, col);
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            p.add(mesh);
+            if !phone {
+                // Left side: solid ground for the wordmark, melting into the mascot's edge.
+                let solid_to = (img.left() + 24.0).max(rect.left());
+                let clear_at = solid_to + rect.width() * 0.3;
+                let bg = th.bg.gamma_multiply(fade);
+                p.rect_filled(egui::Rect::from_min_max(rect.left_top(), egui::pos2(solid_to, rect.bottom())), 0, bg);
+                let mut side = egui::Mesh::default();
+                for (pos, col) in [(egui::pos2(solid_to, rect.top()), bg), (egui::pos2(clear_at, rect.top()), clear), (egui::pos2(clear_at, rect.bottom()), clear), (egui::pos2(solid_to, rect.bottom()), bg)] {
+                    side.colored_vertex(pos, col);
+                }
+                side.add_triangle(0, 1, 2);
+                side.add_triangle(0, 2, 3);
+                p.add(side);
+            }
+            let m = if phone { 24.0 } else { 56.0 };
+            let rise = 18.0 * (1.0 - ease(t, 0.2, 0.8));
+            let big = if phone { 64.0 } else { 120.0 };
+            let base = rect.left_bottom() + Vec2::new(m, -m - 28.0 + rise);
+            p.text(base - Vec2::new(0.0, 34.0), egui::Align2::LEFT_BOTTOM, "Donat", egui::FontId::new(big, display()), th.text.gamma_multiply(ease(t, 0.2, 0.7) * fade));
+            p.text(base, egui::Align2::LEFT_BOTTOM, "Save anything, from anywhere.", egui::FontId::proportional(if phone { 15.0 } else { 18.0 }), th.text2.gamma_multiply(ease(t, 0.35, 0.85) * fade));
+            p.text(
+                rect.right_bottom() + Vec2::new(-m, -m - 28.0 + rise),
+                egui::Align2::RIGHT_BOTTOM,
+                format!("v{}", crate::VERSION),
+                egui::FontId::monospace(13.0),
+                th.text2.gamma_multiply(ease(t, 0.45, 0.9) * fade),
+            );
+            // Hairline progress along the bottom edge.
+            let bar = egui::Rect::from_min_size(rect.left_bottom() - Vec2::new(0.0, 3.0), Vec2::new(rect.width() * ease(t, 0.1, 1.35), 3.0));
+            p.rect_filled(bar, 0, th.text.gamma_multiply(fade));
+        });
+        ctx.request_repaint();
+    }
+
+    /// Mascot avatar plus the wordmark, clickable as one piece.
+    fn brand(&self, ui: &mut egui::Ui, avatar: f32, text: f32) -> egui::Response {
+        let th = self.theme;
+        let r = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.add(egui::Image::new((self.logo.id(), Vec2::splat(avatar))).corner_radius(avatar / 2.0));
+                ui.label(egui::RichText::new("Donat").size(text).family(display()).color(th.text));
+            })
+            .response;
+        ui.interact(r.rect, ui.scope_id().with("brand"), egui::Sense::click())
+    }
+
     /// Desktop sidebar: wordmark, the dock's pages as rows, settings and status at the foot.
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let th = self.theme;
         ui.add_space(28.0);
-        let resp = ui.add(egui::Label::new(egui::RichText::new("Donat").size(26.0).family(display()).color(th.text)).sense(egui::Sense::click()));
+        let resp = self.brand(ui, 36.0, 26.0);
         widgets::a11y(ui, &th, &resp, egui::Role::Link, "Donat home", None, 0.0);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.page = Page::Home;
@@ -862,9 +953,30 @@ impl eframe::App for App {
         if CUSTOM_TITLEBAR {
             self.resize_edges(&ctx);
         }
+        self.splash(&ctx);
         self.debug_screenshot(&ctx);
         self.toasts(&ctx);
     }
+}
+
+const LOGO_PNG: &[u8] = include_bytes!("../../assets/brand/avatar-128.png");
+const ICON_PNG: &[u8] = include_bytes!("../../assets/brand/icon-256.png");
+const SPLASH_JPG: &[u8] = include_bytes!("../../assets/brand/logo.jpg");
+
+fn load_png(ctx: &egui::Context, name: &str, png: &[u8]) -> egui::TextureHandle {
+    let img = image::load_from_memory(png).expect("bundled image").to_rgba8();
+    let c = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    ctx.load_texture(name, c, egui::TextureOptions::LINEAR)
+}
+
+fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
+    load_png(ctx, "donat-logo", LOGO_PNG)
+}
+
+/// 0 → 1 as `t` goes from `a` to `b`, eased out.
+fn ease(t: f32, a: f32, b: f32) -> f32 {
+    let x = ((t - a) / (b - a)).clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
 }
 
 /// Windows and Linux draw Donat's own title bar; macOS keeps its native traffic lights.
@@ -878,7 +990,8 @@ pub fn native_options() -> eframe::NativeOptions {
             .with_app_id("donat")
             .with_inner_size([1180.0, 820.0])
             .with_min_inner_size([360.0, 560.0])
-            .with_decorations(!CUSTOM_TITLEBAR),
+            .with_decorations(!CUSTOM_TITLEBAR)
+            .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(ICON_PNG).expect("bundled icon"))),
         ..Default::default()
     }
 }

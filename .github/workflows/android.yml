@@ -43,6 +43,7 @@ jobs:
 
           [package.metadata.android]
           package = "dev.donat.app"
+          resources = "assets/android/res"
           # arm64 phones, older 32-bit phones, and Intel/AMD Chromebooks; one APK holds all three.
           build_targets = ["aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"]
 
@@ -52,6 +53,7 @@ jobs:
 
           [package.metadata.android.application]
           label = "Donat"
+          icon = "@mipmap/ic_launcher"
 
           # Chromebooks have no touchscreen requirement: keyboard and mouse work too.
           [[package.metadata.android.uses_feature]]

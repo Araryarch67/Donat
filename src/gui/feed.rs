@@ -802,7 +802,7 @@ fn stage(app: &mut App, ui: &mut Ui, ctx: &egui::Context, it: &FeedItem, media: 
     let photos = media.map(photo_urls).unwrap_or_default();
     let has_video = media.is_some_and(|m| super::player::video_item(m).is_some());
     if !photos.is_empty() && (!has_video || it.kind == "album" || it.kind == "photo") {
-        return carousel(app, ui, &photos, thumb, max);
+        return carousel(&mut app.thumbs, ui, &photos, thumb, max, &mut app.feed.slide, false);
     }
     let playable = has_video && it.kind != "photo" && it.kind != "album";
     let portrait = thumb.as_ref().map_or(true, |t| t.resolution()[1] > t.resolution()[0]);
@@ -880,19 +880,20 @@ fn stage(app: &mut App, ui: &mut Ui, ctx: &egui::Context, it: &FeedItem, media: 
 }
 
 /// Photo posts: swipe or arrow through the pages, with dots and a page counter.
-fn carousel(app: &mut App, ui: &mut Ui, photos: &[String], thumb: Option<egui::TextureHandle>, max: Vec2) {
+/// `fill`: take all of `max` (a viewer) instead of shrinking to the first photo's shape (a popup).
+pub fn carousel(thumbs: &mut thumbs::Thumbs, ui: &mut Ui, photos: &[String], thumb: Option<egui::TextureHandle>, max: Vec2, slide: &mut usize, fill: bool) {
     let n = photos.len();
-    let mut k = app.feed.slide.min(n - 1);
+    let mut k = (*slide).min(n - 1);
     let key = |u: &str| format!("full:{u}");
-    let cur = app.thumbs.get(&key(&photos[k]));
+    let cur = thumbs.get(&key(&photos[k]));
     for j in [k + 1, k.wrapping_sub(1)] {
         if let Some(u) = photos.get(j) {
-            app.thumbs.get(&key(u)); // preload neighbours
+            thumbs.get(&key(u)); // preload neighbours
         }
     }
-    let first = app.thumbs.get(&key(&photos[0])).or(thumb.clone());
+    let first = thumbs.get(&key(&photos[0])).or(thumb.clone());
     let aspect = first.as_ref().map_or(3.0 / 4.0, |t| t.resolution()[0] as f32 / t.resolution()[1] as f32).clamp(0.5, 1.8);
-    let (r, resp) = ui.allocate_exact_size(fit(aspect, max), Sense::click_and_drag());
+    let (r, resp) = ui.allocate_exact_size(if fill { max } else { fit(aspect, max) }, Sense::click_and_drag());
     let p = ui.painter_at(r);
     p.rect_filled(r, super::R_SM, Color32::BLACK);
     match cur.as_ref().or(if k == 0 { thumb.as_ref() } else { None }) {
@@ -928,5 +929,5 @@ fn carousel(app: &mut App, ui: &mut Ui, photos: &[String], thumb: Option<egui::T
             p.circle_filled(egui::pos2(x0 + d as f32 * 12.0, r.bottom() - 16.0), if on { 4.0 } else { 3.0 }, if on { Color32::WHITE } else { Color32::from_white_alpha(110) });
         }
     }
-    app.feed.slide = k;
+    *slide = k;
 }

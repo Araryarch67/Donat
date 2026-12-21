@@ -2,7 +2,8 @@
 //! settings/history buttons, media-link card with Paste + Analyze, bottom navigation.
 //! Styled with Material 3 tokens (shapes, tonal surfaces, switches) on the app palettes.
 
-mod feed;
+mod downloads;
+pub(crate) mod feed;
 mod home;
 mod i18n;
 mod image_tools;
@@ -29,6 +30,7 @@ pub enum Page {
     Profiles,
     Gallery,
     Tools,
+    Downloads,
     History,
     Settings,
 }
@@ -321,6 +323,7 @@ pub struct App {
     pub library: library::LibraryState,
     pub tools: tools_page::ToolsState,
     pub image: image_tools::ImageState,
+    pub downloads: downloads::DownloadsState,
     pub settings: settings::SettingsState,
     /// PIN accepted this session.
     pub unlocked: bool,
@@ -350,6 +353,7 @@ impl App {
             library: Default::default(),
             tools: Default::default(),
             image: Default::default(),
+            downloads: Default::default(),
             settings: Default::default(),
             unlocked: false,
             last_clip_check: Instant::now() - Duration::from_secs(10),
@@ -412,6 +416,7 @@ impl App {
             Page::Profiles => ("Profiles".into(), "Browse a profile, download what they posted.".into()),
             Page::Gallery => (self.t("nav-gallery", "Gallery"), self.t("gallery-desc", "Media saved in your Donat folders")),
             Page::Tools => (self.t("nav-tools", "Tools"), self.t("tools-desc", "Handy media utilities")),
+            Page::Downloads => (self.t("nav-downloads", "Downloads"), "Live progress of everything you are saving.".into()),
             Page::History => (self.t("nav-history", "History"), self.t("history-desc", "Your recent downloads")),
             Page::Settings => (self.t("nav-settings", "Settings"), self.t("settings-desc", "Configure your experience")),
         };
@@ -439,6 +444,74 @@ impl App {
         ui.add_space(if form == Form::Phone { 28.0 } else { 40.0 });
     }
 
+    /// Custom title bar: drag to move, double-click to maximize, and boxy window buttons on the right.
+    fn titlebar(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme;
+        let ctx = ui.ctx().clone();
+        let rect = ui.max_rect();
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let drag = ui.interact(rect, ui.scope_id().with("titlebar_drag"), egui::Sense::click_and_drag());
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        } else if drag.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        // No label here: the sidebar (desktop) or the page header (narrower) already shows the wordmark.
+        let btn = |ui: &mut egui::Ui, x: f32, icon: egui_material_icons::MaterialIcon, tip: &str, danger: bool| -> bool {
+            let r = egui::Rect::from_min_max(egui::pos2(x - 46.0, rect.top()), egui::pos2(x, rect.bottom()));
+            let resp = ui.interact(r, ui.scope_id().with(("titlebar_btn", tip)), egui::Sense::click()).on_hover_text(tip);
+            let (bg, fg) = match (resp.hovered(), danger) {
+                (true, true) => (Color32::from_rgb(0xC4, 0x2B, 0x1C), Color32::WHITE),
+                (true, false) => (th.surface_high, th.text),
+                _ => (Color32::TRANSPARENT, th.text2),
+            };
+            ui.painter().rect_filled(r, 0, bg);
+            let icon = icon.outlined();
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, icon.codepoint, egui::FontId::new(17.0, icon.font_family()), fg);
+            resp.clicked()
+        };
+        let right = rect.right();
+        if btn(ui, right, ICON_CLOSE, "Close", true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if btn(ui, right - 46.0, if maximized { ICON_FILTER_NONE } else { ICON_CROP_SQUARE }, if maximized { "Restore" } else { "Maximize" }, false) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        if btn(ui, right - 92.0, ICON_REMOVE, "Minimize", false) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    }
+
+    /// Without the OS frame the window edges resize it: cursor feedback, then hand the drag to the OS.
+    fn resize_edges(&self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
+            return;
+        }
+        let r = ctx.content_rect();
+        // Thin outline so the borderless window still reads as a window.
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("window_edge"))).rect_stroke(r, 0, Stroke::new(1.0, self.theme.outline), egui::StrokeKind::Inside);
+        let Some(p) = ctx.pointer_hover_pos() else { return };
+        let m = 5.0;
+        let (l, rt, t, b) = (p.x - r.left() < m, r.right() - p.x < m, p.y - r.top() < m, r.bottom() - p.y < m);
+        use egui::viewport::ResizeDirection as D;
+        use egui::CursorIcon as C;
+        let (dir, cursor) = match (l, rt, t, b) {
+            (true, _, true, _) => (D::NorthWest, C::ResizeNorthWest),
+            (_, true, true, _) => (D::NorthEast, C::ResizeNorthEast),
+            (true, _, _, true) => (D::SouthWest, C::ResizeSouthWest),
+            (_, true, _, true) => (D::SouthEast, C::ResizeSouthEast),
+            (true, ..) => (D::West, C::ResizeWest),
+            (_, true, ..) => (D::East, C::ResizeEast),
+            (_, _, true, _) => (D::North, C::ResizeNorth),
+            (_, _, _, true) => (D::South, C::ResizeSouth),
+            _ => return,
+        };
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        }
+    }
+
     /// Floating dock: outlined icons; the active tab grows into a filled pill with its label.
     fn bottom_nav(&mut self, ui: &mut egui::Ui) {
         let th = self.theme;
@@ -447,6 +520,7 @@ impl App {
             (Page::Profiles, ICON_PERSON_SEARCH, "Profiles".to_string()),
             (Page::Gallery, ICON_GRID_VIEW, self.t("nav-gallery", "Gallery")),
             (Page::Tools, ICON_WIDGETS, self.t("nav-tools", "Tools")),
+            (Page::Downloads, ICON_DOWNLOAD, self.t("nav-downloads", "Downloads")),
             (Page::History, ICON_SCHEDULE, self.t("nav-history", "History")),
         ];
         let avail = ui.available_width();
@@ -507,6 +581,7 @@ impl App {
             (Page::Profiles, ICON_PERSON_SEARCH, "Profiles".to_string()),
             (Page::Gallery, ICON_GRID_VIEW, self.t("nav-gallery", "Gallery")),
             (Page::Tools, ICON_WIDGETS, self.t("nav-tools", "Tools")),
+            (Page::Downloads, ICON_DOWNLOAD, self.t("nav-downloads", "Downloads")),
             (Page::History, ICON_SCHEDULE, self.t("nav-history", "History")),
         ];
         for (page, icon, label) in items {
@@ -524,7 +599,7 @@ impl App {
                     ui.add(egui::Spinner::new().size(12.0).color(th.text2));
                     let r = ui.add(egui::Label::new(egui::RichText::new(format!("{active} downloading")).size(13.0).color(th.text2)).sense(egui::Sense::click()));
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        self.page = Page::Home;
+                        self.page = Page::Downloads;
                     }
                 });
             }
@@ -607,6 +682,7 @@ impl App {
                 "gallery" => Page::Gallery,
                 p if p.starts_with("tools") => Page::Tools,
                 "history" => Page::History,
+                "downloads" => Page::Downloads,
                 "settings" => Page::Settings,
                 _ => Page::Home,
             };
@@ -616,6 +692,18 @@ impl App {
             if let Some(i) = input {
                 match self.page {
                     Page::Tools => image_tools::debug_load(self, ctx, &i),
+                    Page::Downloads => {
+                        // Queue the link's default picks so the page has live jobs to show.
+                        let (cfg, c) = (self.cfg.clone(), ctx.clone());
+                        let info = crate::scrapers::scrape(&i, "auto");
+                        match info {
+                            Ok(info) => {
+                                let items: Vec<_> = crate::mcp::default_pick(&info, false).into_iter().filter_map(|k| info.downloads.get(k).cloned()).collect();
+                                self.jobs.enqueue(&c, &info, items, &cfg, false);
+                            }
+                            Err(e) => self.toast(format!("{e:#}"), true),
+                        }
+                    }
                     Page::Profiles => {
                         let (p, u) = i.split_once(':').unwrap_or(("tiktok", &i));
                         self.feed.platform = crate::platform::Platform::from_id(p).unwrap_or(crate::platform::Platform::TikTok);
@@ -623,10 +711,14 @@ impl App {
                         self.feed.want_more = false;
                         feed::search(self, ctx);
                     }
-                    _ => {
-                        self.home.input = i;
-                        home::analyze(self, ctx);
-                    }
+                    _ => match i.strip_prefix("demo:") {
+                        // demo:<url>,<url>… shows a photo post made of those images (viewer tests).
+                        Some(list) => home::debug_photos(self, list.split(',').map(str::to_string).collect()),
+                        None => {
+                            self.home.input = i;
+                            home::analyze(self, ctx);
+                        }
+                    },
                 }
             }
         }
@@ -669,6 +761,9 @@ impl eframe::App for App {
         let th = self.theme;
 
         let form = form(&ctx);
+        if CUSTOM_TITLEBAR {
+            egui::Panel::top("titlebar").exact_size(TITLEBAR_H).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(th.bg)).show(ui, |ui| self.titlebar(ui));
+        }
         if form == Form::Desktop {
             egui::Panel::left("side").exact_size(232.0).resizable(false).frame(egui::Frame::new().fill(th.bg).inner_margin(Margin::symmetric(16, 0))).show(ui, |ui| self.sidebar(ui));
         } else {
@@ -727,6 +822,7 @@ impl eframe::App for App {
                                 Page::Profiles => feed::show(self, ui),
                                 Page::Gallery => library::gallery(self, ui),
                                 Page::History => library::history(self, ui),
+                                Page::Downloads => downloads::show(self, ui),
                                 Page::Tools => tools_page::show(self, ui),
                                 Page::Settings => settings::show(self, ui),
                             }
@@ -743,14 +839,26 @@ impl eframe::App for App {
             }
         });
         feed::modal(self, &ctx);
+        if CUSTOM_TITLEBAR {
+            self.resize_edges(&ctx);
+        }
         self.debug_screenshot(&ctx);
         self.toasts(&ctx);
     }
 }
 
+/// Windows and Linux draw Donat's own title bar; macOS keeps its native traffic lights.
+const TITLEBAR_H: f32 = 36.0;
+const CUSTOM_TITLEBAR: bool = cfg!(any(target_os = "windows", target_os = "linux"));
+
 pub fn native_options() -> eframe::NativeOptions {
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Donat").with_app_id("donat").with_inner_size([1180.0, 820.0]).with_min_inner_size([360.0, 560.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Donat")
+            .with_app_id("donat")
+            .with_inner_size([1180.0, 820.0])
+            .with_min_inner_size([360.0, 560.0])
+            .with_decorations(!CUSTOM_TITLEBAR),
         ..Default::default()
     }
 }

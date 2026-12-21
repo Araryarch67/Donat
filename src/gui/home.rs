@@ -1,13 +1,12 @@
-//! Home: media-link card, Paste + Analyze, results, and the downloads list.
+//! Home: media-link card, Paste + Analyze, and results.
 
 use eframe::egui::{self, Color32, Margin, Rect, RichText, Ui, Vec2};
 use egui_material_icons::icons::*;
 
-use super::jobs::Status;
 use super::{App, Task, thumbs, widgets as w};
 use crate::model::MediaInfo;
 use crate::platform::{self, ALL};
-use crate::util::{extract_urls, human_bytes};
+use crate::util::extract_urls;
 
 pub struct ResultCard {
     pub info: MediaInfo,
@@ -33,6 +32,8 @@ pub struct HomeState {
     clip_offer: Option<String>,
     last_clip: String,
     focus: bool,
+    /// Photo viewer: (result card, photo position).
+    viewer: Option<(usize, usize)>,
 }
 
 impl HomeState {
@@ -236,6 +237,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     // Results
     let mut remove = None;
+    let mut open_viewer = None;
     let cfg = app.cfg.clone();
     for (ci, card) in app.home.results.iter_mut().enumerate() {
         ui.add_space(12.0);
@@ -270,7 +272,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 });
             });
             // Carousel posts: preview every photo; clicking a tile ticks or unticks it.
-            let photos: Vec<usize> = (0..card.info.downloads.len()).filter(|i| card.info.downloads[*i].is_image() && card.info.downloads[*i].url.starts_with("http") && !card.info.downloads[*i].kind.to_lowercase().contains("cover")).collect();
+            let photos = card_photos(&card.info);
             if photos.len() > 1 {
                 ui.add_space(10.0);
                 egui::ScrollArea::horizontal().id_salt(("photos", ci)).show(ui, |ui| {
@@ -288,11 +290,22 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                             if !on {
                                 ui.painter().rect_filled(rect, super::R_SM, Color32::from_black_alpha(140));
                             }
-                            let badge = Rect::from_min_size(rect.min + Vec2::new(6.0, 6.0), Vec2::splat(22.0));
+                            // The number badge ticks the photo; the rest of the tile opens the viewer.
+                            let badge = Rect::from_min_size(rect.min + Vec2::new(6.0, 6.0), Vec2::splat(24.0));
+                            let pick = ui.interact(badge.expand(4.0), ui.scope_id().with(("pick", ci, i)), egui::Sense::click()).on_hover_text(if on { "Unselect" } else { "Select" });
                             ui.painter().rect_filled(badge, 4, if on { th.primary } else { Color32::from_black_alpha(160) });
-                            ui.painter().text(badge.center(), egui::Align2::CENTER_CENTER, (n + 1).to_string(), egui::FontId::proportional(12.0), if on { th.on_primary } else { Color32::WHITE });
-                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            let mark = if on { ICON_CHECK.codepoint.to_string() } else { (n + 1).to_string() };
+                            let font = if on { egui::FontId::new(16.0, ICON_CHECK.font_family()) } else { egui::FontId::proportional(12.0) };
+                            ui.painter().text(badge.center(), egui::Align2::CENTER_CENTER, mark, font, if on { th.on_primary } else { Color32::WHITE });
+                            if resp.hovered() && !pick.hovered() {
+                                let c = rect.right_bottom() - Vec2::new(20.0, 20.0);
+                                ui.painter().circle_filled(c, 14.0, Color32::from_black_alpha(160));
+                                ui.painter().text(c, egui::Align2::CENTER_CENTER, ICON_OPEN_IN_FULL.codepoint, egui::FontId::new(16.0, ICON_OPEN_IN_FULL.font_family()), Color32::WHITE);
+                            }
+                            if pick.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 card.selected[i] = !on;
+                            } else if resp.on_hover_cursor(egui::CursorIcon::ZoomIn).clicked() {
+                                open_viewer = Some((ci, n));
                             }
                         }
                     });
@@ -351,9 +364,28 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     if let Some(i) = remove {
         app.home.results.remove(i);
+        app.home.viewer = None;
     }
+    if open_viewer.is_some() {
+        app.home.viewer = open_viewer;
+    }
+    viewer(app, &ctx);
 
-    downloads(app, ui);
+    // Downloads live on their own page; Home only points there while something is running.
+    let (active, total) = (app.jobs.active(), app.jobs.list.lock().unwrap().len());
+    if total > 0 {
+        ui.add_space(16.0);
+        let label = if active > 0 { format!("{active} downloading · view progress") } else { format!("{total} downloads finished · view") };
+        let r = ui.horizontal(|ui| {
+            if active > 0 {
+                ui.add(egui::Spinner::new().size(14.0).color(th.primary));
+            }
+            ui.add(egui::Label::new(RichText::new(label).color(th.text2).underline()).sense(egui::Sense::click()))
+        });
+        if r.inner.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            app.page = super::Page::Downloads;
+        }
+    }
 
     if app.home.results.is_empty() && app.jobs.list.lock().unwrap().is_empty() {
         ui.add_space(40.0);
@@ -372,95 +404,96 @@ fn supported(ui: &mut Ui, th: &super::Theme) {
     w::platform_grid(ui, th, &ALL, None, true);
 }
 
-fn downloads(app: &mut App, ui: &mut Ui) {
-    let th = app.theme;
-    let ctx = ui.ctx().clone();
-    let list = app.jobs.list.clone();
-    let l = list.lock().unwrap();
-    if l.is_empty() {
+
+/// Photo indexes of a card's carousel, in download order.
+fn card_photos(info: &MediaInfo) -> Vec<usize> {
+    (0..info.downloads.len()).filter(|i| info.downloads[*i].is_image() && info.downloads[*i].url.starts_with("http") && !info.downloads[*i].kind.to_lowercase().contains("cover")).collect()
+}
+
+/// Full-window photo viewer for a result card: swipe or arrow through, pick or save single photos.
+fn viewer(app: &mut App, ctx: &egui::Context) {
+    let Some((ci, mut k)) = app.home.viewer else { return };
+    let Some(card) = app.home.results.get(ci) else {
+        app.home.viewer = None;
+        return;
+    };
+    let photos = card_photos(&card.info);
+    if photos.is_empty() {
+        app.home.viewer = None;
         return;
     }
-    ui.add_space(16.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(app.tr.t("nav-downloads", "Downloads").to_uppercase()).size(11.5).family(super::medium()).extra_letter_spacing(1.0).color(th.text2));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.link(app.tr.t("btn-clear", "Clear")).clicked() {
-                let jobs = &app.jobs;
-                drop(ui.ctx().clone());
-                std::thread::spawn({
-                    let list = jobs.list.clone();
-                    move || list.lock().unwrap().retain(|j| matches!(j.status, Status::Running | Status::Queued))
-                });
-            }
-        });
-    });
-    let mut retry = None;
-    for j in l.iter().rev() {
-        w::card(ui, &th, |ui| {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
-                match j.thumb.as_deref().and_then(|t| app.thumbs.get(t)) {
-                    Some(tex) => thumbs::paint_cover(ui, &tex, rect, 0),
-                    None => {
-                        ui.painter().rect_filled(rect, 0.0, th.surface_high);
-                    }
+    let urls: Vec<String> = photos.iter().map(|i| card.info.downloads[*i].url.clone()).collect();
+    let title = crate::util::truncate_title(&card.info.title, 60);
+    let th = app.theme;
+    let screen = ctx.content_rect();
+    let size = Vec2::new((screen.width() - 48.0).min(1280.0), (screen.height() - 48.0).min(940.0));
+    let mut close = false;
+    let mut save_one = None;
+    let r = egui::Modal::new(egui::Id::unique("photo_viewer")).frame(egui::Frame::new().fill(th.surface).corner_radius(super::R_MD).inner_margin(Margin::same(16))).show(ctx, |ui| {
+        ui.set_width(size.x - 32.0);
+        let n = urls.len();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Photo {} of {n}", k.min(n - 1) + 1)).family(super::medium()).size(super::TYPE_BODY));
+            ui.label(RichText::new(&title).color(th.text2));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if w::small_icon_btn(ui, &th, ICON_CLOSE, "Close", th.text2).clicked() {
+                    close = true;
                 }
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(crate::util::truncate_title(&j.title, 70)).size(super::TYPE_BODY).family(super::medium()));
-                    let (txt, col) = match &j.status {
-                        Status::Queued => ("Waiting…".to_string(), th.text2),
-                        Status::Running => {
-                            let p = &j.progress;
-                            let size = match p.total {
-                                Some(t) => {
-                                    format!("{} / {}", human_bytes(p.downloaded), human_bytes(t))
-                                }
-                                None if p.downloaded > 0 => human_bytes(p.downloaded),
-                                None => "Preparing…".into(),
-                            };
-                            let spd = if p.speed > 0.0 { format!(" · {}/s", human_bytes(p.speed as u64)) } else { String::new() };
-                            (format!("{} · {size}{spd}", j.label), th.text2)
-                        }
-                        Status::Done(p) => (format!("✓ {}", p.file_name().and_then(|f| f.to_str()).unwrap_or("")), th.success),
-                        Status::Skipped => ("Skipped (file exists)".into(), th.text2),
-                        Status::Failed(e) => (e.clone(), th.error),
-                        Status::Cancelled => ("Cancelled".into(), th.text2),
-                    };
-                    ui.label(RichText::new(txt).size(12.0).color(col));
-                    if matches!(j.status, Status::Running | Status::Queued) {
-                        let f = j.progress.fraction();
-                        let bar = egui::ProgressBar::new(f.unwrap_or(0.0)).desired_height(3.0).corner_radius(0).fill(th.primary);
-                        ui.add(if f.is_none() { bar.animate(true) } else { bar });
-                    }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match &j.status {
-                    Status::Running | Status::Queued => {
-                        if w::small_icon_btn(ui, &th, ICON_CLOSE, &app.tr.t("btn-cancel", "Cancel"), th.text2).clicked() {
-                            j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    }
-                    Status::Done(p) => {
-                        if w::small_icon_btn(ui, &th, ICON_FOLDER_OPEN, "Show in folder", th.text2).clicked() {
-                            let _ = w::reveal(p);
-                        }
-                        if w::small_icon_btn(ui, &th, ICON_PLAY_ARROW, "Open", th.text).clicked() {
-                            let _ = w::open_path(p);
-                        }
-                    }
-                    Status::Failed(_) | Status::Cancelled => {
-                        if w::small_icon_btn(ui, &th, ICON_REFRESH, "Retry", th.text).clicked() {
-                            retry = Some(j.id);
-                        }
-                    }
-                    Status::Skipped => {}
-                });
+                if w::small_icon_btn(ui, &th, ICON_DOWNLOAD, "Download this photo", th.text).clicked() {
+                    save_one = Some(photos[k.min(n - 1)]);
+                }
+                let idx = photos[k.min(n - 1)];
+                let mut on = app.home.results[ci].selected[idx];
+                if ui.checkbox(&mut on, "Selected").changed() {
+                    app.home.results[ci].selected[idx] = on;
+                }
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(10.0);
+        let strip = if n > 1 { 76.0 } else { 0.0 };
+        let stage = Vec2::new(ui.available_width(), size.y - 32.0 - 40.0 - strip);
+        super::feed::carousel(&mut app.thumbs, ui, &urls, None, stage, &mut k, true);
+        if n > 1 {
+            ui.add_space(10.0);
+            egui::ScrollArea::horizontal().id_salt("viewer_strip").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (j, u) in urls.iter().enumerate() {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(60.0), egui::Sense::click());
+                        match app.thumbs.get(u) {
+                            Some(tex) => thumbs::paint_cover(ui, &tex, rect, 4),
+                            None => {
+                                ui.painter().rect_filled(rect, 4, th.surface_high);
+                            }
+                        }
+                        if j == k {
+                            ui.painter().rect_stroke(rect, 4, egui::Stroke::new(2.0, th.primary), egui::StrokeKind::Inside);
+                        } else {
+                            ui.painter().rect_filled(rect, 4, Color32::from_black_alpha(90));
+                        }
+                        if !app.home.results[ci].selected[photos[j]] {
+                            ui.painter().text(rect.right_top() + Vec2::new(-10.0, 10.0), egui::Align2::CENTER_CENTER, ICON_REMOVE_DONE.codepoint, egui::FontId::new(12.0, ICON_REMOVE_DONE.font_family()), Color32::WHITE);
+                        }
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            k = j;
+                        }
+                    }
+                });
+            });
+        }
+    });
+    if let Some(i) = save_one {
+        let card = &app.home.results[ci];
+        let (info, item, cfg) = (card.info.clone(), card.info.downloads[i].clone(), app.cfg.clone());
+        app.jobs.enqueue(ctx, &info, vec![item], &cfg, false);
+        app.toast("Added to downloads", false);
     }
-    drop(l);
-    if let Some(id) = retry {
-        let cfg = app.cfg.clone();
-        app.jobs.retry(&ctx, id, &cfg);
-    }
+    app.home.viewer = if close || r.should_close() { None } else { Some((ci, k)) };
+}
+
+/// Screenshot harness: a result card made of these photo URLs; DONAT_OPEN_VIEWER=<n> opens photo n.
+pub fn debug_photos(app: &mut App, urls: Vec<String>) {
+    let items = urls.iter().map(|u| crate::model::MediaItem::new("PHOTO", u.as_str()).ext("jpg")).collect();
+    let info = MediaInfo::new("Demo carousel".to_string(), items, "https://example.com/p/demo").thumb(urls.first().cloned());
+    app.home.results.insert(0, ResultCard::new(info));
+    app.home.viewer = std::env::var("DONAT_OPEN_VIEWER").ok().and_then(|v| v.parse().ok()).map(|n| (0, n));
 }

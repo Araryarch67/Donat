@@ -25,7 +25,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-java@v4
         with:
@@ -43,7 +43,8 @@ jobs:
 
           [package.metadata.android]
           package = "dev.donat.app"
-          build_targets = ["aarch64-linux-android"]
+          # arm64 phones, older 32-bit phones, and Intel/AMD Chromebooks; one APK holds all three.
+          build_targets = ["aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"]
 
           [package.metadata.android.sdk]
           min_sdk_version = 26
@@ -51,6 +52,11 @@ jobs:
 
           [package.metadata.android.application]
           label = "Donat"
+
+          # Chromebooks have no touchscreen requirement: keyboard and mouse work too.
+          [[package.metadata.android.uses_feature]]
+          name = "android.hardware.touchscreen"
+          required = false
 
           [[package.metadata.android.uses_permission]]
           name = "android.permission.INTERNET"
@@ -85,7 +91,7 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          cp target/release/apk/donat.apk "dist/Donat-${TAG}-android-arm64.apk"
+          cp target/release/apk/donat.apk "dist/Donat-${TAG}-android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: android

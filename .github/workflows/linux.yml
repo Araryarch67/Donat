@@ -4,6 +4,14 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish again (e.g. v0.1.0); empty = build only"
+        required: false
+
+env:
+  # Tag push: that tag. Manual run with a tag: that tag's code, built by this workflow version.
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: write
@@ -13,6 +21,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: System libraries (WebView login, file dialogs, TLS, windowing)
         run: |
           sudo apt-get update
@@ -24,7 +34,7 @@ jobs:
         run: cargo build --release --bins
       - name: Package
         run: |
-          name="Donat-${GITHUB_REF_NAME}-linux-x64"
+          name="Donat-${TAG}-linux-x64"
           mkdir -p dist "$name"
           cp target/release/donat target/release/donat-gui README.md LICENSE "$name"/
           tar -czf "dist/$name.tar.gz" "$name"
@@ -33,9 +43,9 @@ jobs:
           name: linux
           path: dist/*
       - name: Publish to release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --title "Donat $GITHUB_REF_NAME" --generate-notes || true
-          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          gh release create "$TAG" --title "Donat $TAG" --generate-notes || true
+          gh release upload "$TAG" dist/* --clobber

@@ -33,7 +33,8 @@ pub fn installed(d: Dep) -> bool {
 /// False where Donat cannot run it (ffmpeg on phones).
 pub fn available(d: Dep) -> bool {
     match d {
-        Dep::Ffmpeg => crate::deps::ffmpeg_asset().is_some(),
+        // Phones: bundled in the APK, or not at all.
+        Dep::Ffmpeg => crate::deps::ffmpeg_asset().is_some() || installed(d),
         Dep::Ytdlp => crate::deps::ytdlp_asset().is_some(),
         Dep::Model => true,
     }

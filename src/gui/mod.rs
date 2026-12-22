@@ -90,7 +90,10 @@ impl SafeArea {
             // Ease toward the keyboard's height so the layout slides instead of jumping in steps.
             self.keyboard = ctx.animate_value_with_time(egui::Id::unique("donat_keyboard"), self.kb_target, 0.12).round();
             let [l, t, r, b] = self.insets;
-            raw.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left: l, right: r, top: t, bottom: b.max(self.keyboard) }));
+            // The keyboard is left out on purpose: a text field it covers would count as off screen,
+            // and egui withdraws the keyboard for fields that are not visible. Pages instead get
+            // room below their content and scroll the field above the keyboard (see `draw`).
+            raw.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left: l, right: r, top: t, bottom: b }));
         }
     }
 }
@@ -843,8 +846,8 @@ impl App {
         }
         let th = self.theme;
         let screen = ctx.content_rect();
-        // content_rect already leaves out system bars and the keyboard.
-        let dock = if form(ctx) == Form::Desktop || self.safe.keyboard >= 1.0 { 0.0 } else { 84.0 };
+        // content_rect leaves out the system bars; above the keyboard while it is up.
+        let dock = if form(ctx) == Form::Desktop { 0.0 } else if self.safe.keyboard >= 1.0 { self.safe.keyboard } else { 84.0 };
         let lift = 16.0 + dock;
         let width = (screen.width() - 32.0).min(440.0);
         let mut dismiss = None;
@@ -1059,11 +1062,16 @@ impl App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack)) {
             self.back();
         }
-        // After the keyboard opens or resizes, bring the field being typed in back into view.
-        if self.safe.follow > 0 {
+        // While the keyboard is up, keep the field being typed in just above it (applied inside
+        // the page's ScrollArea: egui ignores scroll requests made before it).
+        let mut follow_to = None;
+        if self.safe.follow > 0 && self.safe.kb_target >= 1.0 {
             self.safe.follow -= 1;
             if let Some(r) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) {
-                ui.scroll_to_rect(r.rect, Some(egui::Align::Center));
+                let room = ctx.content_rect().bottom() - self.safe.kb_target - 12.0;
+                if r.rect.bottom() > room || r.rect.top() < ctx.content_rect().top() {
+                    follow_to = Some(r.rect.with_max_y(r.rect.bottom() + self.safe.kb_target + 12.0));
+                }
             }
         }
         if CUSTOM_TITLEBAR {
@@ -1101,6 +1109,9 @@ impl App {
                 ctx.request_repaint();
             }
             let scroll = egui::ScrollArea::vertical().id_salt(("page", page as u8)).auto_shrink([false, false]).show(ui, |ui| {
+                if let Some(r) = follow_to {
+                    ui.scroll_to_rect_animation(r, None, egui::style::ScrollAnimation::none());
+                }
                 let w = ui.available_width();
                 let wide_page = matches!(page, Page::Profiles | Page::Gallery | Page::Tools);
                 let col = w.min(match form {
@@ -1134,6 +1145,8 @@ impl App {
                                 Page::Updates => update::show(self, ui),
                             }
                             ui.add_space(24.0);
+                            // Room to scroll a low field above the keyboard.
+                            ui.add_space(self.safe.keyboard);
                         });
                     });
                 });
@@ -1291,6 +1304,12 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         }
         if let Some(e) = external.or(internal) {
             std::env::set_var("DONAT_ANDROID_FILES", e);
+        }
+        // The APK carries ffmpeg as libffmpeg.so (see android/build-ffmpeg.sh).
+        if let Some(f) = crate::android::native_lib_dir().map(|d| std::path::Path::new(&d).join("libffmpeg.so")).filter(|f| f.exists()) {
+            if std::env::var_os("DONAT_FFMPEG").is_none() {
+                std::env::set_var("DONAT_FFMPEG", f);
+            }
         }
     }
     let mut opts = native_options();

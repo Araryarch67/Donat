@@ -52,6 +52,8 @@ jobs:
 
           [package.metadata.android]
           package = "dev.donat.app"
+          # ffmpeg ships as lib/<abi>/libffmpeg.so: Android only runs programs installed with the app.
+          runtime_libs = "android/libs"
           resources = "assets/android/res"
           # arm64 phones, older 32-bit phones, and Intel/AMD Chromebooks; one APK holds all three.
           build_targets = ["aarch64-linux-android", "armv7-linux-androideabi", "x86_64-linux-android"]
@@ -63,6 +65,8 @@ jobs:
           [package.metadata.android.application]
           label = "Donat"
           icon = "@mipmap/ic_launcher"
+          # Unpack native libraries to disk, so libffmpeg.so can be started as a program.
+          extract_native_libs = true
 
           # Chromebooks have no touchscreen requirement: keyboard and mouse work too.
           [[package.metadata.android.uses_feature]]
@@ -104,6 +108,16 @@ jobs:
               -storepass "$pass" -keypass "$pass" -dname "CN=Donat" -noprompt
           fi
           printf '\n[package.metadata.android.signing.release]\npath = "release.keystore"\nkeystore_password = "%s"\n' "$pass" >> Cargo.toml
+      - name: Cache ffmpeg
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: android/libs
+          key: ffmpeg-${{ matrix.target }}-${{ hashFiles('android/build-ffmpeg.sh') }}
+      - name: Build ffmpeg
+        # Only when the cache misses (new ffmpeg/mbedtls version in the script): about 10 minutes.
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME" android/build-ffmpeg.sh ${{ matrix.target }}
       - name: Build APK
         run: |
           export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"

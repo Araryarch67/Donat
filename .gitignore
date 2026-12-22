@@ -1,1 +1,4 @@
 /target
+
+# Built by android/build-ffmpeg.sh
+/android/libs/

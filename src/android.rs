@@ -228,3 +228,12 @@ pub fn login_cookies(url: &str) -> Option<String> {
     })
     .flatten()
 }
+
+/// Where Android unpacked the app's native libraries; the bundled ffmpeg lives there.
+pub fn native_lib_dir() -> Option<String> {
+    with_activity(|env, act| {
+        let info = env.call_method(act, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;", &[])?.l()?;
+        let dir = env.get_field(&info, "nativeLibraryDir", "Ljava/lang/String;")?.l()?;
+        Ok(env.get_string(&dir.into())?.into())
+    })
+}

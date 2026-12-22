@@ -1,7 +1,7 @@
 //! File details for the Gallery: location, size, type, dates, and media info (resolution,
 //! duration, codecs, pages) read in the background.
 
-use super::library::FileEntry;
+use super::gallery::FileEntry;
 use super::{App, Task, widgets as w};
 use eframe::egui::{self, Color32, Margin, RichText, Vec2};
 use egui_material_icons::icons::*;

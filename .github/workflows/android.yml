@@ -67,6 +67,24 @@ jobs:
           icon = "@mipmap/ic_launcher"
           # Unpack native libraries to disk, so libffmpeg.so can be started as a program.
           extract_native_libs = true
+          has_code = true
+
+          # android/java, packed in by android/pack-dex.sh. singleTask: photos sent by other apps
+          # reach the Donat that is already open.
+          [package.metadata.android.application.activity]
+          name = "dev.donat.Main"
+          launch_mode = "singleTask"
+          exported = true
+
+          [[package.metadata.android.application.activity.intent_filter]]
+          actions = ["android.intent.action.MAIN"]
+          categories = ["android.intent.category.LAUNCHER", "android.intent.category.APP_GALLERY"]
+
+          # Offered as the app that opens photos and videos (camera preview included).
+          [[package.metadata.android.application.activity.intent_filter]]
+          actions = ["android.intent.action.VIEW", "com.android.camera.action.REVIEW"]
+          categories = ["android.intent.category.DEFAULT"]
+          data = [{ mime_type = "image/*" }, { mime_type = "video/*" }]
 
           # Chromebooks have no touchscreen requirement: keyboard and mouse work too.
           [[package.metadata.android.uses_feature]]
@@ -119,11 +137,14 @@ jobs:
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         run: ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME" android/build-ffmpeg.sh ${{ matrix.target }}
       - name: Build APK
+        env:
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_BASE64 && secrets.ANDROID_KEYSTORE_PASSWORD || 'donat-ci' }}
         run: |
           export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
           export ANDROID_HOME="$ANDROID_SDK_ROOT"
           mkdir -p dist
           cargo apk build --lib --release --features android --target ${{ matrix.target }}
+          android/pack-dex.sh target/release/apk/donat.apk release.keystore
           cp target/release/apk/donat.apk "dist/Donat-${TAG}-android-${{ matrix.name }}.apk"
       - uses: actions/upload-artifact@v4
         with:

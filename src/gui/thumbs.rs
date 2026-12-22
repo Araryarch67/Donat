@@ -8,7 +8,8 @@ use std::sync::{Arc, Condvar, Mutex};
 
 enum Slot {
     Loading,
-    Ready(TextureHandle),
+    /// Texture and the frame it was last drawn in.
+    Ready(TextureHandle, u64),
     Failed,
 }
 
@@ -18,9 +19,12 @@ pub struct Thumbs {
     map: HashMap<String, Slot>,
     queue: Queue,
     rx: Receiver<(String, Option<ColorImage>)>,
+    frame: u64,
 }
 
 const MAX_SIDE: u32 = 480;
+/// Texture memory kept before the ones unseen for longest are dropped (they reload from disk).
+const BUDGET: usize = 256 << 20;
 
 fn cache_dir() -> std::path::PathBuf {
     crate::store::data_dir().join("cache").join("thumbs")
@@ -32,13 +36,6 @@ fn cache_file(key: &str) -> std::path::PathBuf {
 }
 
 fn fetch_bytes(src: &str) -> Option<Vec<u8>> {
-    if !src.starts_with("http") {
-        let p = std::path::Path::new(src);
-        if crate::files::media_kind(p) == "video" {
-            return video_frame(p);
-        }
-        return std::fs::read(p).ok();
-    }
     let item = crate::model::MediaItem::new("thumb", src);
     let headers = crate::download::download_headers(&item, src, "");
     let mut r = crate::http::get(src).name("Thumbnail");
@@ -49,6 +46,20 @@ fn fetch_bytes(src: &str) -> Option<Vec<u8>> {
     }
     let resp = r.send().ok()?;
     (resp.status < 400).then_some(resp.body)
+}
+
+fn open_local(p: &std::path::Path, max: u32) -> Option<image::DynamicImage> {
+    let video = crate::files::media_kind(p) == "video";
+    #[cfg(target_os = "android")]
+    if let Some(i) = crate::android::decode(&p.to_string_lossy(), video, max) {
+        return Some(i.into());
+    }
+    let img = if video { image::load_from_memory(&video_frame(p)?).ok()? } else { crate::imaging::open_any(p).ok()? };
+    Some(fit(img, max))
+}
+
+fn fit(img: image::DynamicImage, max: u32) -> image::DynamicImage {
+    if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img }
 }
 
 /// First frame of a local video via ffmpeg (Gallery), if ffmpeg exists.
@@ -64,28 +75,32 @@ fn video_frame(p: &std::path::Path) -> Option<Vec<u8>> {
     (o.status.success() && !o.stdout.is_empty()).then_some(o.stdout)
 }
 
+/// "full:<source>" asks for a large copy (viewer) instead of a grid thumbnail.
 fn load(src: &str) -> Option<ColorImage> {
-    let cached = cache_file(src);
-    let bytes = match std::fs::read(&cached) {
-        Ok(b) => b,
-        Err(_) => {
-            // "full:<url>" asks for a large copy (photo carousel) instead of a grid thumbnail.
-            let (url, max) = src.strip_prefix("full:").map_or((src, MAX_SIDE), |u| (u, 1440));
-            let raw = fetch_bytes(url)?;
-            let img = match image::load_from_memory(&raw) {
-                Ok(i) => i,
-                // Local AVIF/HEIC/JPEG XL files: decode through the editors' fallback.
-                Err(_) if !url.starts_with("http") => crate::imaging::open_any(std::path::Path::new(url)).ok()?,
-                Err(_) => return None,
-            };
-            let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };
-            let jpg = crate::pdf::encode_jpeg(&img, 85).ok()?;
-            let _ = std::fs::create_dir_all(cache_dir());
-            let _ = std::fs::write(&cached, &jpg);
-            jpg
+    let (url, full) = src.strip_prefix("full:").map_or((src, false), |u| (u, true));
+    let path = (!url.starts_with("http")).then(|| std::path::Path::new(url));
+    let img = match path {
+        // Large copies of local files are not cached: that would keep a second copy of every photo.
+        Some(p) if full => open_local(p, 2048)?,
+        _ => {
+            // A local file can change under the same name, so its date is part of the key.
+            let stamp = path.and_then(|p| p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok());
+            let cached = cache_file(&stamp.map_or(src.to_string(), |t| format!("{src}|{}", t.as_millis())));
+            match std::fs::read(&cached).ok().and_then(|b| image::load_from_memory(&b).ok()) {
+                Some(i) => i,
+                None => {
+                    let i = match path {
+                        Some(p) => open_local(p, MAX_SIDE)?,
+                        None => fit(image::load_from_memory(&fetch_bytes(url)?).ok()?, if full { 1440 } else { MAX_SIDE }),
+                    };
+                    let _ = std::fs::create_dir_all(cache_dir());
+                    let _ = std::fs::write(&cached, crate::pdf::encode_jpeg(&i, 85).ok()?);
+                    i
+                }
+            }
         }
     };
-    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let img = img.to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
 }
 
@@ -114,16 +129,40 @@ impl Thumbs {
                 }
             });
         }
-        Thumbs { map: HashMap::new(), queue, rx }
+        Thumbs { map: HashMap::new(), queue, rx, frame: 0 }
     }
 
     pub fn pump(&mut self, ctx: &egui::Context) {
         while let Ok((src, img)) = self.rx.try_recv() {
             let slot = match img {
-                Some(i) => Slot::Ready(ctx.load_texture(&src, i, TextureOptions::LINEAR)),
+                Some(i) => Slot::Ready(ctx.load_texture(&src, i, TextureOptions::LINEAR), self.frame),
                 None => Slot::Failed,
             };
             self.map.insert(src, slot);
+        }
+        self.frame += 1;
+        self.trim();
+    }
+
+    /// Drops the textures unseen for longest once they take more than BUDGET; never one on screen.
+    fn trim(&mut self) {
+        let bytes = |t: &TextureHandle| t.resolution().iter().map(|&v| v as usize).product::<usize>() * 4;
+        let mut seen: Vec<(u64, usize, &String)> = self.map.iter().filter_map(|(k, s)| if let Slot::Ready(t, at) = s { Some((*at, bytes(t), k)) } else { None }).collect();
+        let mut total: usize = seen.iter().map(|s| s.1).sum();
+        if total <= BUDGET {
+            return;
+        }
+        seen.sort();
+        let mut drop = vec![];
+        for (at, size, k) in seen {
+            if total <= BUDGET * 3 / 4 || at + 2 >= self.frame {
+                break;
+            }
+            total -= size;
+            drop.push(k.clone());
+        }
+        for k in drop {
+            self.map.remove(&k);
         }
     }
 
@@ -132,8 +171,11 @@ impl Thumbs {
         if src.is_empty() {
             return None;
         }
-        match self.map.get(src) {
-            Some(Slot::Ready(t)) => Some(t.clone()),
+        match self.map.get_mut(src) {
+            Some(Slot::Ready(t, at)) => {
+                *at = self.frame;
+                Some(t.clone())
+            }
             Some(_) => None,
             None => {
                 self.map.insert(src.to_string(), Slot::Loading);

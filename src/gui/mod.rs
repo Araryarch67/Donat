@@ -9,6 +9,7 @@ mod lightbox;
 mod downloads;
 mod update;
 pub(crate) mod feed;
+mod gallery;
 mod home;
 mod i18n;
 mod image_tools;
@@ -386,6 +387,7 @@ pub struct App {
     pub home: home::HomeState,
     pub feed: feed::FeedState,
     pub library: library::LibraryState,
+    pub gallery: gallery::GalleryState,
     pub tools: tools_page::ToolsState,
     pub image: image_tools::ImageState,
     pub downloads: downloads::DownloadsState,
@@ -426,6 +428,7 @@ impl App {
             home: Default::default(),
             feed: Default::default(),
             library: Default::default(),
+            gallery: Default::default(),
             tools: Default::default(),
             image: Default::default(),
             downloads: Default::default(),
@@ -518,11 +521,16 @@ impl App {
             ui.add_space(if form == Form::Desktop { 24.0 } else { 8.0 });
             return;
         }
+        if self.page == Page::Gallery {
+            // Pictures first: the Gallery puts its title and buttons on one compact row.
+            ui.add_space(if form == Form::Desktop { 24.0 } else { 12.0 });
+            return;
+        }
         ui.add_space(if form == Form::Desktop { 40.0 } else { 28.0 });
         let (title, sub) = match self.page {
             Page::Home => (self.t("home-subtitle", "Save anything, from anywhere."), format!("Paste a link from any of {} platforms.", crate::platform::ALL.len())),
             Page::Profiles => ("Profiles".into(), "Browse a profile, download what they posted.".into()),
-            Page::Gallery => (self.t("nav-gallery", "Gallery"), self.t("gallery-desc", "Media saved in your Donat folders")),
+            Page::Gallery => unreachable!("draws its own title row"),
             Page::Tools => (self.t("nav-tools", "Tools"), self.t("tools-desc", "Handy media utilities")),
             Page::Downloads => (self.t("nav-downloads", "Downloads"), "Live progress of everything you are saving.".into()),
             Page::History => (self.t("nav-history", "History"), self.t("history-desc", "Your recent downloads")),
@@ -679,8 +687,10 @@ impl App {
     /// then return to Home; from Home, Android sends the app to the background.
     fn back(&mut self) {
         let closed = self.picker.back()
-            || self.lightbox.back()
+            || self.gallery.back_dialog()
             || self.details.open.take().is_some()
+            || self.lightbox.back()
+            || (self.page == Page::Gallery && self.gallery.back())
             || self.library.back()
             || self.home.back()
             || self.feed.back()
@@ -941,6 +951,13 @@ impl App {
             if let Some(i) = input {
                 match self.page {
                     Page::Tools => image_tools::debug_load(self, ctx, &i),
+                    Page::Gallery => match i.strip_prefix("view:") {
+                        Some(p) => {
+                            let (v, k) = gallery::siblings(std::path::Path::new(p));
+                            self.lightbox.open(v, k, None);
+                        }
+                        None => self.gallery.debug(&i),
+                    },
                     Page::Downloads => {
                         // Queue the link's default picks so the page has live jobs to show.
                         let (cfg, c) = (self.cfg.clone(), ctx.clone());
@@ -1059,7 +1076,7 @@ impl App {
         }
         self.thumbs.pump(&ctx);
         if self.jobs.pump(&mut self.toasts) {
-            self.library.refresh();
+            self.gallery.refresh();
         }
         settings::poll(self);
         if self.update.poll() && self.page != Page::Updates {
@@ -1089,10 +1106,13 @@ impl App {
         }
         // An image open in an editor tool takes the whole window: no sidebar, dock or page header.
         let editing = (self.page == Page::Tools).then(|| tools_page::editing(self)).flatten();
-        if editing.is_some() {
-        } else if form == Form::Desktop {
+        let picking = self.page == Page::Gallery && self.gallery.select;
+        if form == Form::Desktop && editing.is_none() {
             egui::Panel::left("side").exact_size(232.0).resizable(false).frame(egui::Frame::new().fill(th.bg).inner_margin(Margin::symmetric(16, 0))).show(ui, |ui| self.sidebar(ui));
-        } else if self.safe.keyboard < 1.0 {
+        }
+        if picking {
+            egui::Panel::bottom("picking").frame(egui::Frame::new().fill(th.surface).stroke(Stroke::new(1.0, th.outline)).inner_margin(Margin::symmetric(16, 10))).show_separator_line(false).show(ui, |ui| gallery::select_bar(self, ui));
+        } else if form != Form::Desktop && editing.is_none() && self.safe.keyboard < 1.0 {
         // The dock hides while the keyboard is up, like other phone apps.
         egui::Panel::bottom("nav").frame(egui::Frame::new().fill(th.bg).inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 14 })).show_separator_line(false).show(ui, |ui| {
             let w = ui.available_width().min(520.0);
@@ -1154,7 +1174,7 @@ impl App {
                             match page {
                                 Page::Home => home::show(self, ui),
                                 Page::Profiles => feed::show(self, ui),
-                                Page::Gallery => library::gallery(self, ui),
+                                Page::Gallery => gallery::show(self, ui),
                                 Page::History => library::history(self, ui),
                                 Page::Downloads => downloads::show(self, ui),
                                 Page::Tools => tools_page::show(self, ui),
@@ -1180,7 +1200,14 @@ impl App {
             self.resize_edges(&ctx);
         }
         setup::poll(self);
+        #[cfg(target_os = "android")]
+        if let Some(link) = crate::android::take_view() {
+            self.splash = None;
+            let locked = library::locked(self, Page::Gallery);
+            self.lightbox.open_link(&ctx, link, locked);
+        }
         lightbox::show(self, &ctx);
+        gallery::dialogs(self, &ctx);
         setup::show(self, &ctx);
         picker::show(self, &ctx);
         self.splash(&ctx);

@@ -447,6 +447,11 @@ pub fn clipboard_set(_s: &str) {}
 
 
 pub fn open_path(p: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    if p.is_file() {
+        crate::android::send(&[p.to_string_lossy().into_owned()], true);
+        return Ok(());
+    }
     open::that(p).map_err(|e| e.to_string())
 }
 

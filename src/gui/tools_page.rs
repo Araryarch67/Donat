@@ -651,7 +651,7 @@ fn whatsapp(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
                 }
             });
             if let Some(i) = open_at {
-                let items = local.iter().take(60).cloned().map(super::lightbox::entry).collect();
+                let items = local.iter().take(60).cloned().map(super::gallery::entry).collect();
                 app.lightbox.open(items, i, Some(out.join("Status")));
             }
             ui.add_space(10.0);

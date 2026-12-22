@@ -1,7 +1,7 @@
 //! Android bits that egui/winit do not cover, reached through JNI: the system clipboard and
 //! the window insets (status bar, display cutout, navigation bar and the on-screen keyboard).
 
-use jni::objects::{JObject, JString, JValue};
+use jni::objects::{JClass, JIntArray, JObject, JObjectArray, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 
 unsafe extern "C" {
@@ -30,7 +30,8 @@ fn with_activity<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result
     // Asked each time: the Activity object changes when Android recreates it (rotation, resize).
     let raw = APP.get().map(|a| a.activity_as_ptr()).unwrap_or(ctx.context());
     let activity = unsafe { JObject::from_raw(raw.cast()) };
-    let r = f(&mut env, &activity);
+    // The frame frees Java objects after each call: a thread that never detaches would keep them all.
+    let r = env.with_local_frame(16, |env| f(env, &activity));
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_describe(); // prints the Java stack trace to logcat
         let _ = env.exception_clear(); // a Java exception must not leak into the next call
@@ -177,30 +178,19 @@ pub fn insets() -> Option<([f32; 4], f32)> {
     .flatten()
 }
 
-static LOGIN: std::sync::OnceLock<jni::objects::GlobalRef> = std::sync::OnceLock::new();
-
-/// dev.donat.Login (android/java), loaded from the dex bundled in this library.
-fn login_class(env: &mut JNIEnv, act: &JObject) -> jni::errors::Result<jni::objects::GlobalRef> {
-    if let Some(c) = LOGIN.get() {
-        return Ok(c.clone());
-    }
-    // A direct ByteBuffer wants a writable pointer; this copy lives for the whole run, once.
-    let dex: &'static mut [u8] = Box::leak(include_bytes!("../android/classes.dex").to_vec().into_boxed_slice());
-    let buf = unsafe { env.new_direct_byte_buffer(dex.as_mut_ptr(), dex.len())? };
-    let parent = env.call_method(act, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
-    let loader = env.new_object("dalvik/system/InMemoryDexClassLoader", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V", &[JValue::Object(&buf), JValue::Object(&parent)])?;
-    let name = env.new_string("dev.donat.Login")?;
-    let cls = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?;
-    let g = env.new_global_ref(cls)?;
-    Ok(LOGIN.get_or_init(|| g).clone())
+/// A class from android/java (packed into the APK by android/pack-dex.sh).
+fn class<'a>(env: &mut JNIEnv<'a>, act: &JObject, name: &str) -> jni::errors::Result<JClass<'a>> {
+    let loader = env.call_method(act, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
+    let name = env.new_string(format!("dev.donat.{name}"))?;
+    Ok(env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])?.l()?.into())
 }
 
 /// Shows a sign-in page over Donat. False when it could not be opened.
 pub fn login_open(url: &str, title: &str) -> bool {
     with_activity(|env, act| {
-        let c = login_class(env, act)?;
+        let c = class(env, act, "Login")?;
         let (u, t) = (env.new_string(url)?, env.new_string(title)?);
-        env.call_static_method(<&jni::objects::JClass>::from(c.as_obj()), "open", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(act), JValue::Object(&u), JValue::Object(&t)])?;
+        env.call_static_method(&c, "open", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(act), JValue::Object(&u), JValue::Object(&t)])?;
         Ok(())
     })
     .is_some()
@@ -209,8 +199,8 @@ pub fn login_open(url: &str, title: &str) -> bool {
 /// 1 while the sign-in page is open, 2 once it was closed.
 pub fn login_state() -> i32 {
     with_activity(|env, act| {
-        let c = login_class(env, act)?;
-        env.call_static_method(<&jni::objects::JClass>::from(c.as_obj()), "state", "()I", &[])?.i()
+        let c = class(env, act, "Login")?;
+        env.call_static_method(&c, "state", "()I", &[])?.i()
     })
     .unwrap_or(0)
 }
@@ -218,9 +208,9 @@ pub fn login_state() -> i32 {
 /// The sign-in WebView's cookies for url, as "a=1; b=2".
 pub fn login_cookies(url: &str) -> Option<String> {
     with_activity(|env, act| {
-        let c = login_class(env, act)?;
+        let c = class(env, act, "Login")?;
         let u = env.new_string(url)?;
-        let s = env.call_static_method(<&jni::objects::JClass>::from(c.as_obj()), "cookies", "(Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&u)])?.l()?;
+        let s = env.call_static_method(&c, "cookies", "(Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&u)])?.l()?;
         if s.is_null() {
             return Ok(None);
         }
@@ -236,4 +226,98 @@ pub fn native_lib_dir() -> Option<String> {
         let dir = env.get_field(&info, "nativeLibraryDir", "Ljava/lang/String;")?.l()?;
         Ok(env.get_string(&dir.into())?.into())
     })
+}
+
+fn opt_string(env: &mut JNIEnv, s: JObject) -> jni::errors::Result<Option<String>> {
+    if s.is_null() { Ok(None) } else { Ok(Some(env.get_string(&s.into())?.into())) }
+}
+
+fn string_array<'a>(env: &mut JNIEnv<'a>, v: &[String]) -> jni::errors::Result<JObjectArray<'a>> {
+    let arr = env.new_object_array(v.len() as i32, "java/lang/String", JObject::null())?;
+    for (i, s) in v.iter().enumerate() {
+        let s = env.new_string(s)?;
+        env.set_object_array_element(&arr, i as i32, &s)?;
+        env.delete_local_ref(s)?; // long selections would overflow the reference table
+    }
+    Ok(arr)
+}
+
+/// Link to the photo or video another app asked Donat to show; each is returned once.
+pub fn take_view() -> Option<String> {
+    with_activity(|env, act| {
+        let c = class(env, act, "Main")?;
+        let s = env.call_static_method(&c, "takeView", "()Ljava/lang/String;", &[])?.l()?;
+        opt_string(env, s)
+    })
+    .flatten()
+}
+
+/// The file behind a link from `take_view`; copied into `dir` when the original is not readable.
+pub fn file_of(uri: &str, dir: &str) -> Option<String> {
+    with_activity(|env, act| {
+        let c = class(env, act, "Media")?;
+        let (u, d) = (env.new_string(uri)?, env.new_string(dir)?);
+        let s = env.call_static_method(&c, "file", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(act), JValue::Object(&u), JValue::Object(&d)])?.l()?;
+        opt_string(env, s)
+    })
+    .flatten()
+}
+
+/// Every photo and video in the phone's media index; one tab-separated line each (see Media.java).
+pub fn media_list() -> String {
+    with_activity(|env, act| {
+        let c = class(env, act, "Media")?;
+        let s = env.call_static_method(&c, "list", "(Landroid/content/Context;)Ljava/lang/String;", &[JValue::Object(act)])?.l()?;
+        opt_string(env, s)
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
+/// The phone's own decoder: fast, upright, and it knows HEIC. None on Android 8 or for broken files.
+pub fn decode(path: &str, video: bool, max: u32) -> Option<image::RgbaImage> {
+    let px = with_activity(|env, act| {
+        let c = class(env, act, "Media")?;
+        let p = env.new_string(path)?;
+        let a: JIntArray = env.call_static_method(&c, "decode", "(Ljava/lang/String;ZI)[I", &[JValue::Object(&p), JValue::Bool(video as u8), JValue::Int(max as i32)])?.l()?.into();
+        if a.is_null() {
+            return Ok(vec![]);
+        }
+        let mut px = vec![0i32; env.get_array_length(&a)? as usize];
+        env.get_int_array_region(&a, 0, &mut px)?;
+        Ok(px)
+    })?;
+    let (&w, &h) = (px.first()?, px.get(1)?);
+    let rgba = px[2..].iter().flat_map(|&p| { let [a, r, g, b] = p.to_be_bytes(); [r, g, b, a] }).collect();
+    image::RgbaImage::from_raw(w as u32, h as u32, rgba)
+}
+
+/// Full-screen system player, with sound.
+pub fn play_video(path: &str) {
+    with_activity(|env, act| {
+        let c = class(env, act, "Media")?;
+        let p = env.new_string(path)?;
+        env.call_static_method(&c, "play", "(Landroid/app/Activity;Ljava/lang/String;)V", &[JValue::Object(act), JValue::Object(&p)])?;
+        Ok(())
+    });
+}
+
+/// Share sheet for `paths`, or with `view` an app that opens the first one.
+pub fn send(paths: &[String], view: bool) {
+    with_activity(|env, act| {
+        let c = class(env, act, "Media")?;
+        let a = string_array(env, paths)?;
+        env.call_static_method(&c, "send", "(Landroid/app/Activity;[Ljava/lang/String;Z)V", &[JValue::Object(act), JValue::Object(&a), JValue::Bool(view as u8)])?;
+        Ok(())
+    });
+}
+
+/// Updates the phone's media index after files changed or were deleted.
+pub fn media_changed(paths: &[String]) {
+    with_activity(|env, act| {
+        let c = class(env, act, "Media")?;
+        let a = string_array(env, paths)?;
+        env.call_static_method(&c, "scan", "(Landroid/content/Context;[Ljava/lang/String;)V", &[JValue::Object(act), JValue::Object(&a)])?;
+        Ok(())
+    });
 }

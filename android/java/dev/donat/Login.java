@@ -1,8 +1,4 @@
-// Sign-in page for Android. A native app cannot create a WebView without Java code, so Donat
-// ships this one class as android/classes.dex inside its library and loads it at run time.
-// Rebuild after editing (JDK 17 and the Android SDK):
-//   javac --release 8 -cp $ANDROID_HOME/platforms/android-35/android.jar -d build android/java/dev/donat/Login.java
-//   d8 --min-api 26 --lib $ANDROID_HOME/platforms/android-35/android.jar --output android build/dev/donat/*.class
+// Sign-in page for Android: a native app cannot create a WebView without Java code.
 package dev.donat;
 
 import android.app.Activity;

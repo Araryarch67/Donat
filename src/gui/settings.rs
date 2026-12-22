@@ -116,7 +116,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
             if let Some(d) = app.picker.take("download_dir").and_then(|v| v.into_iter().next()) {
                 app.cfg.download_dir = d;
-                app.library.reset();
+                app.gallery.refresh();
                 save = true;
             }
         });

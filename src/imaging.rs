@@ -19,8 +19,18 @@ pub const IMAGE_EXTS: &[&str] = &[
 
 /// Opens any supported image, trusting the file's contents over its extension.
 pub fn open_any(path: &std::path::Path) -> Result<image::DynamicImage> {
-    let direct = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(anyhow::Error::from).and_then(|r| r.decode().map_err(anyhow::Error::from));
+    let direct = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(anyhow::Error::from).and_then(upright);
     direct.or_else(|e| via_ffmpeg(path).map_err(|f| anyhow!("Could not open {}: {e}. {f}", path.display())))
+}
+
+/// Decodes and turns the picture the way its EXIF data says: phone cameras store it sideways.
+fn upright<R: std::io::BufRead + std::io::Seek>(r: image::ImageReader<R>) -> Result<image::DynamicImage> {
+    use image::ImageDecoder;
+    let mut d = r.into_decoder()?;
+    let turn = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(d)?;
+    img.apply_orientation(turn);
+    Ok(img)
 }
 
 /// Decodes one frame to a temporary PNG with ffmpeg (AVIF, HEIC, JPEG XL and other types `image` lacks).

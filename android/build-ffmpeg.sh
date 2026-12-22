@@ -31,7 +31,7 @@ cd "ffmpeg-$FFMPEG"
   --cc="$TC/$CC" --cxx="$TC/$CC++" --ar="$TC/llvm-ar" --nm="$TC/llvm-nm" --ranlib="$TC/llvm-ranlib" --strip="$TC/llvm-strip" \
   --pkg-config=false --extra-cflags="-I$PREFIX/include" --extra-ldflags="-L$PREFIX/lib" \
   --enable-static --disable-shared --enable-pic --enable-gpl --enable-version3 --enable-mbedtls \
-  --disable-ffplay --disable-ffprobe --disable-doc --disable-debug --disable-avdevice --disable-indevs --disable-outdevs \
+  --disable-ffplay --disable-ffprobe --disable-doc --disable-debug --disable-avdevice --disable-vulkan --disable-indevs --disable-outdevs \
   > /dev/null
 make -j"$(nproc)" ffmpeg > /dev/null
 "$TC/llvm-strip" ffmpeg

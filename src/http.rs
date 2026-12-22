@@ -48,7 +48,25 @@ fn build(s: &NetSettings, follow: bool) -> Result<Client> {
     if s.force_ipv4 {
         b = b.local_address(Some(std::net::Ipv4Addr::UNSPECIFIED.into()));
     }
+    #[cfg(target_os = "android")]
+    {
+        b = b.tls_certs_only(android_roots().iter().cloned());
+    }
     Ok(b.build()?)
+}
+
+/// The phone's trusted CA certificates. reqwest's default verifier on Android needs a Java-side
+/// setup a NativeActivity app never runs, and without it every HTTPS request hangs.
+#[cfg(target_os = "android")]
+pub fn android_roots() -> &'static [reqwest::Certificate] {
+    static ROOTS: std::sync::OnceLock<Vec<reqwest::Certificate>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| {
+        // Android 14+ updates its CA list through this module; older versions keep it in /system.
+        let dir = ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"].into_iter().find(|d| std::path::Path::new(d).is_dir()).unwrap_or("/system/etc/security/cacerts");
+        let roots: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| std::fs::read(e.path()).ok()).filter_map(|pem| reqwest::Certificate::from_pem(&pem).ok()).collect();
+        crate::android::log(&format!("{} CA certificates from {dir}", roots.len()));
+        roots
+    })
 }
 
 /// Returns (following client, non-following client), rebuilt when settings change.
@@ -79,6 +97,10 @@ pub fn download_client() -> Result<Client> {
     }
     if s.force_ipv4 {
         b = b.local_address(Some(std::net::Ipv4Addr::UNSPECIFIED.into()));
+    }
+    #[cfg(target_os = "android")]
+    {
+        b = b.tls_certs_only(android_roots().iter().cloned());
     }
     Ok(b.build()?)
 }

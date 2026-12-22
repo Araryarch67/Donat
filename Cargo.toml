@@ -1,6 +1,6 @@
 [package]
 name = "donat"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2024"
 description = "Donat: media downloader for 20 platforms with profile feeds, CLI and MCP server"
 license = "GPL-3.0-or-later"

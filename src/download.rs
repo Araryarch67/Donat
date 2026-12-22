@@ -203,12 +203,115 @@ pub fn output_dir(cfg: &Config, info: &MediaInfo) -> PathBuf {
     d
 }
 
+/// $DONAT_FFMPEG, else the copy Donat installed (Settings > Diagnostics), else ffmpeg on PATH.
 pub fn ffmpeg() -> String {
-    std::env::var("DONAT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into())
+    if let Ok(v) = std::env::var("DONAT_FFMPEG") {
+        return v;
+    }
+    let own = crate::deps::ffmpeg_path();
+    if own.exists() { own.display().to_string() } else { "ffmpeg".into() }
 }
 
+// 0 not checked yet, 1 missing, 2 found. Checked once: the GUI asks every frame.
+static FFMPEG_OK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 pub fn ffmpeg_available() -> bool {
-    std::process::Command::new(ffmpeg()).arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    match FFMPEG_OK.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let ok = std::process::Command::new(ffmpeg()).arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+            FFMPEG_OK.store(if ok { 2 } else { 1 }, Ordering::Relaxed);
+            ok
+        }
+    }
+}
+
+/// Forgets the last check, after ffmpeg was installed.
+pub fn ffmpeg_recheck() {
+    FFMPEG_OK.store(0, Ordering::Relaxed);
+}
+
+/// Runs yt-dlp for "<watch url>|||<best|1080|720|480|audio>", reporting its progress.
+fn ytdlp_download(spec: &str, dir: &Path, stem: &str, cfg: &Config, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<Option<PathBuf>> {
+    use std::io::BufRead;
+    let (watch, q) = spec.split_once("|||").unwrap_or((spec, "best"));
+    let audio = q == "audio";
+    let Some(path) = target_path(dir, stem, if audio { "m4a" } else { "mp4" }, &cfg.overwrite_mode) else {
+        return Ok(None);
+    };
+    let ff = ffmpeg_available();
+    let fmt = match (audio, q.parse::<u32>().ok(), ff) {
+        (true, _, _) => "ba[ext=m4a]/ba".to_string(),
+        // Without ffmpeg yt-dlp cannot join separate video and audio: take a single-file format.
+        (false, h, false) => h.map_or("b[ext=mp4]/b".into(), |h| format!("b[ext=mp4][height<={h}]/b[height<={h}]/b")),
+        (false, Some(h), true) => format!("bv*[height<={h}]+ba/b[height<={h}]"),
+        (false, None, true) => "bv*+ba/b".into(),
+    };
+    let mut cmd = std::process::Command::new(crate::deps::ytdlp_path());
+    cmd.args(["--no-playlist", "--newline", "--no-mtime", "-f", &fmt, "--merge-output-format", "mp4"])
+        .args(["--progress-template", "download:DONAT %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s"])
+        .arg("-o")
+        .arg(&path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if ff {
+        cmd.arg("--ffmpeg-location").arg(ffmpeg());
+    }
+    // A signed-in YouTube session lets yt-dlp fetch age-restricted and members videos.
+    let jar = crate::store::data_dir().join("tmp").join("yt-cookies.txt");
+    if crate::cookies::logged_in(platform::Platform::YouTube) {
+        std::fs::create_dir_all(jar.parent().unwrap())?;
+        let mut s = String::from("# Netscape HTTP Cookie File\n");
+        for c in crate::cookies::get(platform::Platform::YouTube) {
+            let d = if c.domain.starts_with('.') { c.domain.clone() } else { format!(".{}", c.domain) };
+            s.push_str(&format!("{d}\tTRUE\t/\tTRUE\t0\t{}\t{}\n", c.name, c.value));
+        }
+        std::fs::write(&jar, s)?;
+        cmd.arg("--cookies").arg(&jar);
+    }
+    cmd.arg(watch);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| anyhow!("Could not start yt-dlp: {e}"))?;
+    let mut err = child.stderr.take().unwrap();
+    let errors = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut err, &mut s);
+        s
+    });
+    // Two streams (video then audio) report separately; count the finished ones in.
+    let (mut before, mut last) = (0u64, 0u64);
+    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&jar);
+            bail!("Cancelled");
+        }
+        let Some(rest) = line.ok().and_then(|l| l.strip_prefix("DONAT ").map(String::from)) else { continue };
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        let num = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
+        let done = num(0).unwrap_or(0.0) as u64;
+        if done < last {
+            before += last;
+        }
+        last = done;
+        let total = num(1).or(num(2)).map(|t| before + t as u64);
+        progress(Progress { downloaded: before + done, total, speed: num(3).unwrap_or(0.0), stage: 1 });
+    }
+    let status = child.wait()?;
+    let _ = std::fs::remove_file(&jar);
+    if !status.success() {
+        let log = errors.join().unwrap_or_default();
+        let msg = log.lines().rev().find(|l| l.contains("ERROR")).unwrap_or("yt-dlp failed").trim().to_string();
+        bail!("{msg}");
+    }
+    Ok(Some(path))
 }
 
 /// Downloads one item; returns the saved path, or None when skipped (file exists).
@@ -216,6 +319,20 @@ pub fn download(req: &Request, cancel: &AtomicBool, progress: &mut dyn FnMut(Pro
     let Request { info, item, cfg, index, .. } = req;
     progress(Progress::default());
     let cancelled = || cancel.load(Ordering::Relaxed);
+    if let Some(spec) = item.url.strip_prefix("ytdlp:") {
+        let dir = req.dir.clone().unwrap_or_else(|| output_dir(cfg, info));
+        std::fs::create_dir_all(&dir)?;
+        let label = if info.platform.is_empty() { "YouTube".to_string() } else { info.platform.clone() };
+        let mut stem = apply_template(&cfg.filename_template, &info.title, &label, item.quality.as_deref().unwrap_or(&item.kind), cfg.clean_filename);
+        if let Some(i) = index {
+            stem = format!("{stem}_{}", i + 1);
+        }
+        let saved = ytdlp_download(spec, &dir, &stem, cfg, cancel, progress)?;
+        if let Some(p) = &saved {
+            record(info, item, p);
+        }
+        return Ok(saved);
+    }
     let url = crate::scrapers::resolve(&item.url, &cancelled, &|_| {})?;
     if cancelled() {
         bail!("Cancelled");

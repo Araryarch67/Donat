@@ -460,3 +460,24 @@ pub fn reveal(p: &std::path::Path) -> Result<(), String> {
     }
     open_path(if p.is_file() { p.parent().unwrap_or(p) } else { p })
 }
+
+/// Loading mark: three small squares that light up in turn, in the app's boxy style.
+pub fn spinner(ui: &Ui, rect: Rect, color: Color32) {
+    let s = (rect.height() * 0.22).clamp(3.0, 8.0);
+    let gap = s * 0.8;
+    let t = ui.input(|i| i.time) as f32;
+    let x0 = rect.center().x - (3.0 * s + 2.0 * gap) / 2.0;
+    for i in 0..3 {
+        let a = 0.25 + 0.75 * (t * 5.0 - i as f32 * 0.9).sin().max(0.0);
+        let r = Rect::from_min_size(Pos2::new(x0 + i as f32 * (s + gap), rect.center().y - s / 2.0), Vec2::splat(s));
+        ui.painter().rect_filled(r, 0.0, color.gamma_multiply(a));
+    }
+    ui.ctx().request_repaint();
+}
+
+/// `spinner` in its own slot of `size` points tall, for rows and buttons.
+pub fn loader(ui: &mut Ui, size: f32, color: Color32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(size * 1.6, size), Sense::hover());
+    spinner(ui, rect, color);
+    resp
+}

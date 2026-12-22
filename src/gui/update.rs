@@ -171,7 +171,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let checking = app.update.check.is_some();
                 if checking {
-                    ui.add(egui::Spinner::new().color(th.text2));
+                    w::loader(ui, 16.0, th.text2);
                 } else if w::outlined(ui, &th, "Check again").clicked() {
                     app.update.start_check(&ctx);
                 }

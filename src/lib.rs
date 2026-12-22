@@ -1,6 +1,7 @@
 //! Donat: media downloader for 20 platforms (GPL-3.0).
 
 pub mod cookies;
+pub mod deps;
 pub mod download;
 pub mod files;
 pub mod gui;

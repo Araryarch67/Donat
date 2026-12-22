@@ -128,10 +128,52 @@ pub fn count(p: Platform) -> usize {
     with_jar(|j| j.get(&p).map_or(0, |v| v.len()))
 }
 
+/// Whether a cookie only exists once someone has signed in: guest visits also leave cookies, so
+/// any-cookie is not a login. None for platforms without a known session cookie.
+pub fn is_session(p: Platform, name: &str, value: &str) -> Option<bool> {
+    use Platform::*;
+    let v = value.trim_matches('"');
+    if v.is_empty() || v == "deleted" {
+        return Some(false);
+    }
+    Some(match p {
+        TikTok | Douyin => matches!(name, "sessionid" | "sessionid_ss" | "sid_tt"),
+        Instagram | Threads => name == "sessionid",
+        YouTube => matches!(name, "SAPISID" | "__Secure-3PAPISID" | "LOGIN_INFO"),
+        Twitter => name == "auth_token",
+        Spotify => name == "sp_dc",
+        SoundCloud => name == "oauth_token",
+        Pinterest => name == "_auth" && v == "1", // guests get _auth=0
+        AppleMusic => name == "media-user-token",
+        Facebook => name == "c_user",
+        Bilibili => name == "SESSDATA",
+        Bandcamp => name == "identity",
+        Pixiv => name == "PHPSESSID" && v.contains('_'), // signed in: "<user id>_<token>"
+        Reddit => name == "reddit_session",
+        TeraBox => name == "ndus",
+        Weibo => matches!(name, "ALF" | "SSOLoginState"),
+        SharePoint => matches!(name, "FedAuth" | "rtFa"),
+        // shortcut: no session cookie known that guests never get; any cookie counts until one is confirmed.
+        RedNote | Scribd => return None,
+    })
+}
+
+fn has_session(p: Platform, cookies: &[Cookie]) -> bool {
+    cookies.iter().any(|c| is_session(p, &c.name, &c.value).unwrap_or(true))
+}
+
+/// Signed in: the saved cookies include the platform's session cookie.
+pub fn logged_in(p: Platform) -> bool {
+    with_jar(|j| j.get(&p).is_some_and(|v| has_session(p, v)))
+}
+
 /// Saves cookies for a platform, keeping only those that belong to its domains.
 pub fn save(p: Platform, cookies: Vec<Cookie>) -> Result<usize> {
     let mut kept: Vec<Cookie> = cookies.into_iter().filter(|c| domains(p).iter().any(|d| domain_matches(d, c.domain.trim_start_matches('.')))).collect();
     kept.dedup_by(|a, b| a.name == b.name && a.domain == b.domain);
+    if !has_session(p, &kept) {
+        return Err(anyhow::anyhow!("Not signed in to {}: no session cookie found. Finish signing in first; guest cookies are not saved.", p.name()));
+    }
     std::fs::create_dir_all(dir())?;
     std::fs::write(file(p), serde_json::to_string_pretty(&kept)?)?;
     let n = kept.len();

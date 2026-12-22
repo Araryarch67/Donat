@@ -192,7 +192,7 @@ pub fn gallery(app: &mut App, ui: &mut Ui) {
     let Some(files) = app.library.files.clone() else {
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
-            ui.add(egui::Spinner::new().size(20.0).color(th.text2));
+            w::loader(ui, 20.0, th.text2);
             ui.label(RichText::new(format!("Scanning {}…", app.cfg.download_dir.display())).size(12.5).color(th.text2));
         });
         return;
@@ -367,7 +367,12 @@ pub fn gallery(app: &mut App, ui: &mut Ui) {
                         app.library.selected.insert(f.path.clone());
                     }
                 } else {
-                    app.details.show(f.clone(), &ctx);
+                    // Photos and videos open full screen; other files show their details.
+                    let media: Vec<FileEntry> = list.iter().filter(|e| matches!(e.kind, "image" | "video")).map(|e| (*e).clone()).collect();
+                    match media.iter().position(|e| e.path == f.path) {
+                        Some(i) => app.lightbox.open(media, i, None),
+                        None => app.details.show(f.clone(), &ctx),
+                    }
                 }
             }
             let mut details = false;

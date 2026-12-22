@@ -234,7 +234,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new(crate::util::truncate_title(&u, 70)).size(12.0).color(th.text2));
             ui.label(RichText::new(e).color(th.error));
             if let Some(p) = platform::detect(&u) {
-                if crate::cookies::count(p) == 0 && super::settings::can_login() && ui.link(format!("Log in to {} and retry", p.name())).clicked() {
+                if !crate::cookies::logged_in(p) && super::settings::can_login() && ui.link(format!("Log in to {} and retry", p.name())).clicked() {
                     super::settings::start_login(app, &ctx, p, None);
                 }
             }
@@ -289,7 +289,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                                 Some(tex) => thumbs::paint_cover(ui, &tex, rect, super::R_SM),
                                 None => {
                                     ui.painter().rect_filled(rect, super::R_SM, th.surface_high);
-                                    ui.put(Rect::from_center_size(rect.center(), Vec2::splat(20.0)), egui::Spinner::new().color(th.text2));
+                                    w::spinner(ui, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), th.text2);
                                 }
                             }
                             let on = card.selected[i];
@@ -384,7 +384,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let label = if active > 0 { format!("{active} downloading · view progress") } else { format!("{total} downloads finished · view") };
         let r = ui.horizontal(|ui| {
             if active > 0 {
-                ui.add(egui::Spinner::new().size(14.0).color(th.primary));
+                w::loader(ui, 14.0, th.primary);
             }
             ui.add(egui::Label::new(RichText::new(label).color(th.text2).underline()).sense(egui::Sense::click()))
         });

@@ -68,7 +68,7 @@ pub fn spawn_and_wait(p: Platform, start: Option<&str>) -> Result<usize> {
     let st = cmd.status()?;
     cookies::reload();
     if !st.success() {
-        return Err(anyhow!("Login window exited without saving cookies."));
+        return Err(anyhow!("No {} session was saved. Sign in fully before closing the login window.", p.name()));
     }
     Ok(cookies::count(p))
 }

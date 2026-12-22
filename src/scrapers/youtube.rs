@@ -125,7 +125,17 @@ fn oembed(id: &str) -> (String, String) {
     (title, thumb)
 }
 
-/// source: "gg" | "mobi" | "auto".
+/// Items for the yt-dlp engine: one per quality, fetched by `download::ytdlp_download`.
+fn ytdlp_items(watch: &str) -> Vec<MediaItem> {
+    let mut v: Vec<MediaItem> = ["best", "1080", "720", "480"]
+        .iter()
+        .map(|q| MediaItem::new(if *q == "best" { "MP4 Best".to_string() } else { format!("MP4 {q}p") }, format!("ytdlp:{watch}|||{q}")).ext("mp4"))
+        .collect();
+    v.push(MediaItem::new("M4A Audio", format!("ytdlp:{watch}|||audio")).ext("m4a"));
+    v
+}
+
+/// source: "gg" | "mobi" | "ytdlp" | "auto".
 pub fn scrape(url: &str, source: &str) -> Result<MediaInfo> {
     let vid = video_id(url);
     let pl = cap1(re!(r#"(?i)[?&]list=([^"&?/\s]+)"#), url);
@@ -174,6 +184,15 @@ pub fn scrape(url: &str, source: &str) -> Result<MediaInfo> {
         }
         (!dl.is_empty()).then_some(dl)
     };
+    if source == "ytdlp" {
+        if crate::deps::ytdlp_asset().is_none() {
+            bail!("yt-dlp only runs in the desktop app. Pick another server.");
+        }
+        if !crate::deps::ytdlp_installed() {
+            bail!("yt-dlp is not installed. Install it in Settings › Diagnostics, or pick another server.");
+        }
+        return Ok(MediaInfo::new(title, ytdlp_items(&watch), &watch).thumb(Some(thumb)));
+    }
     let dl = match source {
         "mobi" => mobi_all(),
         "gg" => gg(),
@@ -183,6 +202,8 @@ pub fn scrape(url: &str, source: &str) -> Result<MediaInfo> {
             gg().or_else(|| backup.join().ok().flatten())
         }),
     }
+    // Both servers failed: yt-dlp, when installed, is the last resort.
+    .or_else(|| crate::deps::ytdlp_installed().then(|| ytdlp_items(&watch)))
     .ok_or_else(|| anyhow!("Failed to get download links. Try again."))?;
     Ok(MediaInfo::new(title, dl, &watch).thumb(Some(thumb)))
 }

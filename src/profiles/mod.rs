@@ -149,7 +149,7 @@ pub fn fetch(p: Platform, input: &str, cursor: Option<&str>) -> Result<FeedPage>
         AppleMusic => music::applemusic(&user, cursor),
         TeraBox | SharePoint | Scribd => Err(anyhow!("{} has no public profiles. Paste a share link on the Home page instead.", p.name())),
     }
-    .map_err(|e| if access(p) == Access::LoginRequired && crate::cookies::count(p) == 0 { anyhow!("{e}\n{} profiles need a login: use 'Login with WebView' first.", p.name()) } else { e })?;
+    .map_err(|e| if access(p) == Access::LoginRequired && !crate::cookies::logged_in(p) { anyhow!("{e}\n{} profiles need a login: use 'Login with WebView' first.", p.name()) } else { e })?;
     page.profile.platform = p.name().into();
     if page.profile.username.is_empty() {
         page.profile.username = user;

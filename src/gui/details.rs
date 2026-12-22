@@ -119,7 +119,7 @@ pub fn parse_probe(s: &str) -> Rows {
 }
 
 /// Rows known without opening the file.
-fn basic_rows(f: &FileEntry) -> Rows {
+pub(super) fn basic_rows(f: &FileEntry) -> Rows {
     let ext = f.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_uppercase();
     let kind = match f.kind {
         "video" => "Video",
@@ -221,7 +221,7 @@ pub fn modal(app: &mut App, ctx: &egui::Context, albums_of: &[String]) -> Option
             }
             if loading {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0).color(th.text2));
+                    w::loader(ui, 14.0, th.text2);
                     ui.label(RichText::new("Reading media info…").color(th.text2).size(super::TYPE_BODY));
                 });
             }

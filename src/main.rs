@@ -361,7 +361,7 @@ impl Session {
 
 fn print_platforms() {
     for p in ALL {
-        let login = if cookies::count(p) > 0 { " [logged in]" } else { "" };
+        let login = if cookies::logged_in(p) { " [logged in]" } else { "" };
         println!("  {:<11} {}{login}", p.name(), p.domains());
     }
 }

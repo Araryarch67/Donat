@@ -216,8 +216,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 w::platform_dot(ui, p, 24.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new(p.name()).size(super::TYPE_BODY));
-                    let n = crate::cookies::count(p);
-                    ui.label(RichText::new(if n > 0 { format!("Logged in · {n} cookies") } else { "Not logged in".into() }).size(12.0).color(if n > 0 { th.success } else { th.text2 }));
+                    let (n, ok) = (crate::cookies::count(p), crate::cookies::logged_in(p));
+                    let status = if ok { format!("Logged in · {n} cookies") } else if n > 0 { "Not logged in · guest cookies only".into() } else { "Not logged in".into() };
+                    ui.label(RichText::new(status).size(12.0).color(if ok { th.success } else { th.text2 }));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.menu_button(ICON_MORE_VERT.outlined().rich_text(), |ui| {
@@ -309,18 +310,13 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     w::section(ui, &th, &t("section-diagnostics", "Diagnostics"));
     w::card(ui, &th, |ui| {
         // Wrapping labels: a long unbroken line would widen the card past a phone's screen.
-        let ff = crate::download::ffmpeg_available();
-        ui.add(
-            egui::Label::new(
-                RichText::new(if ff { "ffmpeg: found" } else { "ffmpeg: not found (needed for HLS, YouTube merges and video tools)" })
-                    .color(if ff { th.success } else { th.error })
-                    .size(super::TYPE_BODY),
-            )
-            .wrap(),
-        );
+        super::setup::rows(app, ui);
+        ui.separator();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
-            let b = crate::scribd::browser_path();
+            // Looked up once: probing a dozen install paths every frame slows scrolling.
+            static BROWSER: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+            let b = BROWSER.get_or_init(crate::scribd::browser_path);
             ui.add(egui::Label::new(
                 RichText::new(match &b {
                     Some(p) => format!("Browser for Scribd/deep sniff: {}", p.display()),
@@ -343,7 +339,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 }));
             }
             if running {
-                ui.add(egui::Spinner::new().color(th.primary));
+                w::loader(ui, 16.0, th.primary);
             }
         });
         for h in app.settings.health.lock().unwrap().iter() {

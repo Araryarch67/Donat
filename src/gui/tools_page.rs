@@ -619,8 +619,9 @@ fn whatsapp(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
         } else {
             ui.label(RichText::new(format!("{} statuses you have viewed", local.len())).color(th.text2));
             ui.add_space(8.0);
+            let mut open_at = None;
             ui.horizontal_wrapped(|ui| {
-                for f in local.iter().take(60) {
+                for (i, f) in local.iter().take(60).enumerate() {
                     let (r, resp) = ui.allocate_exact_size(Vec2::splat(88.0), egui::Sense::click());
                     match app.thumbs.get(&f.to_string_lossy()) {
                         Some(t) => super::thumbs::paint_cover(ui, &t, r, 0),
@@ -629,13 +630,14 @@ fn whatsapp(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
                         }
                     }
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        match crate::whatsapp::save_status_files(std::slice::from_ref(f), &out.join("Status")) {
-                            Ok(_) => app.toast("Saved to WhatsApp/Status", false),
-                            Err(e) => app.toast(e.to_string(), true),
-                        }
+                        open_at = Some(i);
                     }
                 }
             });
+            if let Some(i) = open_at {
+                let items = local.iter().take(60).cloned().map(super::lightbox::entry).collect();
+                app.lightbox.open(items, i, Some(out.join("Status")));
+            }
             ui.add_space(10.0);
             if w::primary_icon(ui, &th, ICON_DOWNLOAD, "Save all").clicked() {
                 match crate::whatsapp::save_status_files(&local, &out.join("Status")) {
@@ -667,7 +669,7 @@ fn whatsapp(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
         Phase::Installing | Phase::Starting => {
             ui.add_space(20.0);
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(16.0).color(th.text2));
+                w::loader(ui, 16.0, th.text2);
                 ui.label(RichText::new(&st.status).color(th.text2));
             });
             return;

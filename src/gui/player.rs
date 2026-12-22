@@ -8,7 +8,7 @@ use eframe::egui::{self, ColorImage, TextureHandle};
 use std::io::{BufRead, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 const FPS: f32 = 30.0;
 
@@ -44,8 +44,7 @@ pub struct Player {
 }
 
 fn ffmpeg_ok() -> bool {
-    static OK: OnceLock<bool> = OnceLock::new();
-    *OK.get_or_init(crate::download::ffmpeg_available)
+    crate::download::ffmpeg_available()
 }
 
 fn ffplay() -> String {

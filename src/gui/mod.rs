@@ -4,6 +4,8 @@
 
 mod details;
 pub(crate) mod picker;
+mod setup;
+mod lightbox;
 mod downloads;
 mod update;
 pub(crate) mod feed;
@@ -388,6 +390,9 @@ pub struct App {
     pub details: details::DetailsState,
     pub safe: SafeArea,
     pub picker: picker::PickerState,
+    pub setup: setup::SetupState,
+    wheel: WheelGlide,
+    pub lightbox: lightbox::Lightbox,
     pub settings: settings::SettingsState,
     /// PIN accepted this session.
     pub unlocked: bool,
@@ -425,6 +430,9 @@ impl App {
             details: Default::default(),
             safe: Default::default(),
             picker: Default::default(),
+            setup: Default::default(),
+            wheel: Default::default(),
+            lightbox: Default::default(),
             settings: Default::default(),
             unlocked: false,
             last_clip_check: Instant::now() - Duration::from_secs(10),
@@ -489,7 +497,7 @@ impl App {
                 if active > 0 {
                     let tip = format!("{active} download(s) running. Open Home to see them.");
                     let r = ui.add(egui::Label::new(egui::RichText::new(format!("{active} downloading")).size(13.0).color(th.text2)).sense(egui::Sense::click()));
-                    ui.add(egui::Spinner::new().size(12.0).color(th.text2));
+                    widgets::loader(ui, 12.0, th.text2);
                     if r.on_hover_text(&tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.page = Page::Home;
                     }
@@ -658,6 +666,7 @@ impl App {
     /// then return to Home; from Home, Android sends the app to the background.
     fn back(&mut self) {
         let closed = self.picker.back()
+            || self.lightbox.back()
             || self.details.open.take().is_some()
             || self.library.back()
             || self.home.back()
@@ -792,7 +801,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_space(14.0);
-                    ui.add(egui::Spinner::new().size(12.0).color(th.text2));
+                    widgets::loader(ui, 12.0, th.text2);
                     let r = ui.add(egui::Label::new(egui::RichText::new(format!("{active} downloading")).size(13.0).color(th.text2)).sense(egui::Sense::click()));
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.page = Page::Downloads;
@@ -974,6 +983,7 @@ impl App {
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.safe.apply(ctx, raw);
+        self.wheel.smooth(ctx, raw);
         // Screenshot harness: the real mouse may sit over the test window; keep its clicks and
         // scrolls out so every capture shows only what the app draws by itself.
         if std::env::var_os("DONAT_SCREENSHOT").is_some() {
@@ -988,6 +998,41 @@ impl eframe::App for App {
         let safe = ui.ctx().content_rect();
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(safe).layout(*ui.layout()));
         self.draw(&mut ui);
+    }
+}
+
+/// Spreads each mouse-wheel notch over about a quarter second. A notch is a 40-point jump,
+/// which reads as a stutter; trackpads and touch already send fine steps and pass untouched.
+#[derive(Default)]
+struct WheelGlide {
+    pending: egui::Vec2,
+    template: Option<egui::Event>,
+    last: Option<f64>,
+}
+
+impl WheelGlide {
+    fn smooth(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let now = raw.time.unwrap_or(0.0);
+        let dt = self.last.map_or(1.0 / 60.0, |t| (now - t) as f32).clamp(0.0, 0.1);
+        self.last = Some(now);
+        raw.events.retain(|e| match e {
+            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, .. } => {
+                self.pending += *delta * 40.0; // egui's line_scroll_speed on desktop
+                self.template = Some(e.clone());
+                false
+            }
+            _ => true,
+        });
+        if self.pending.length() < 0.5 {
+            self.pending = egui::Vec2::ZERO;
+            return;
+        }
+        let step = self.pending * (1.0 - (-dt / 0.07).exp());
+        self.pending -= step;
+        if let Some(egui::Event::MouseWheel { modifiers, source, .. }) = self.template.clone() {
+            raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: step, phase: egui::TouchPhase::Move, modifiers, source });
+        }
+        ctx.request_repaint();
     }
 }
 
@@ -1104,6 +1149,9 @@ impl App {
         if CUSTOM_TITLEBAR {
             self.resize_edges(&ctx);
         }
+        setup::poll(self);
+        lightbox::show(self, &ctx);
+        setup::show(self, &ctx);
         picker::show(self, &ctx);
         self.splash(&ctx);
         // Android: what egui copies (text selections, Copy buttons) goes to the system clipboard.

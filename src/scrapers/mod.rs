@@ -34,6 +34,7 @@ fn source_for(p: Platform, server: &str) -> &'static str {
         (Instagram, "server2") => "direct",
         (YouTube, "server1") => "gg",
         (YouTube, "server2") => "mobi",
+        (YouTube, "ytdlp") => "ytdlp",
         (Twitter, "server1") => "tvd",
         (Twitter, "server2") => "savetwt",
         (Spotify, "server1") => "spotidown",
@@ -53,7 +54,7 @@ pub fn scrape(url: &str, server: &str) -> Result<MediaInfo> {
     let src = source_for(p, server);
     use Platform::*;
     // A logged-in session (WebView login) is tried first where the platform's own API allows it.
-    let logged = crate::cookies::count(p) > 0;
+    let logged = crate::cookies::logged_in(p);
     let mut info = match p {
         Instagram if logged && server == "auto" => crate::profiles::instagram::scrape_post(url).or_else(|_| instagram::scrape(url, src)),
         TikTok => tiktok::scrape(url, src),

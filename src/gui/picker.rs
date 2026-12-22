@@ -29,6 +29,8 @@ struct Open {
     exts: Vec<String>,
     dir: PathBuf,
     chosen: Vec<PathBuf>,
+    /// Listing of `dir`, read once per folder: a camera folder holds thousands of files.
+    listed: Option<(PathBuf, Vec<PathBuf>, Vec<PathBuf>)>,
 }
 
 impl PickerState {
@@ -51,7 +53,7 @@ impl PickerState {
         {
             let start = if mode == Mode::Folder { storage_root().join("Download") } else { start_dir() };
             let dir = self.open.take().map(|o| o.dir).filter(|d| d.is_dir() && mode != Mode::Folder).unwrap_or(start);
-            self.open = Some(Open { key, mode, exts: exts.iter().map(|e| e.to_lowercase()).collect(), dir, chosen: vec![] });
+            self.open = Some(Open { key, mode, exts: exts.iter().map(|e| e.to_lowercase()).collect(), dir, chosen: vec![], listed: None });
         }
     }
 
@@ -172,7 +174,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 ui.add(egui::Label::new(RichText::new(shown).monospace().size(12.5).color(th.text2)).truncate());
             });
             ui.separator();
-            let (dirs, files) = list(&open.dir, &open.exts, mode != Mode::Folder);
+            if open.listed.as_ref().is_none_or(|l| l.0 != open.dir) {
+                let (d, f) = list(&open.dir, &open.exts, mode != Mode::Folder);
+                open.listed = Some((open.dir.clone(), d, f));
+            }
+            let (_, dirs, files) = open.listed.clone().unwrap_or_default();
             let footer = if mode == Mode::File { 0.0 } else { 56.0 };
             egui::ScrollArea::vertical().max_height(ui.available_height() - footer).auto_shrink([false, false]).show(ui, |ui| {
                 for d in &dirs {

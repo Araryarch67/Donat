@@ -68,6 +68,8 @@ pub struct Config {
     pub platform_subfolders: bool,
     pub clipboard_detect: bool,
     pub dark: bool,
+    /// The first-launch setup sheet was closed.
+    pub setup_done: bool,
     pub palette: String,
     pub language: String,
     /// platform id -> server id
@@ -81,6 +83,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             download_dir: default_download_dir(),
+            setup_done: false,
             filename_template: "{title}".into(),
             clean_filename: true,
             overwrite_mode: "rename".into(),

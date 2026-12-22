@@ -126,7 +126,7 @@ fn call(name: &str, a: &Value) -> Result<Value> {
                     "id": p.id(), "name": p.name(), "urls": p.domains(),
                     "servers": p.servers().iter().map(|(id, l)| json!({"id": id, "label": l})).collect::<Vec<_>>(),
                     "profile_feed": format!("{:?}", profiles::access(*p)), "profile_input": profiles::input_hint(*p),
-                    "logged_in": crate::cookies::count(*p) > 0
+                    "logged_in": crate::cookies::logged_in(*p)
                 }))
                 .collect::<Vec<_>>()
         )),

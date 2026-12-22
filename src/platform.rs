@@ -135,7 +135,7 @@ impl Platform {
                 &[("auto", "Auto (Cookies if set → Server 1 → Server 2)"), ("cookies", "Cookies (Direct HD / Subs-only)"), ("server1", "Server 1 (TikTokIO)"), ("server2", "Server 2 (TikDownloader)")]
             }
             Platform::Instagram => &[("auto", "Auto (Server 1 → Server 2 fallback)"), ("server1", "Server 1 (InDown)"), ("server2", "Server 2 (Direct Embed / FastDL)")],
-            Platform::YouTube => &[("auto", "Auto (Server 1 → Server 2 fallback)"), ("server1", "Server 1 (ytmp3.gg)"), ("server2", "Server 2 (ytmp3.mobi)")],
+            Platform::YouTube => &[("auto", "Auto (Server 1 → Server 2 fallback)"), ("server1", "Server 1 (ytmp3.gg)"), ("server2", "Server 2 (ytmp3.mobi)"), ("ytdlp", "yt-dlp (on this computer, up to 4K)")],
             Platform::Twitter => &[("auto", "Auto (Server 1 → Server 2 → FxTwitter)"), ("server1", "Server 1 (TwitterVideoDownloader)"), ("server2", "Server 2 (SaveTWT)")],
             Platform::Spotify => &[("auto", "Auto (Server 1 → Server 2 fallback)"), ("server1", "Server 1 (SpotiDown)"), ("server2", "Server 2 (SoundLoaders)")],
             _ => &[],

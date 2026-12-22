@@ -225,7 +225,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
     ui.add_space(6.0);
     let n = crate::cookies::count(p);
-    let (txt, col) = match (profiles::access(p), n > 0) {
+    let (txt, col) = match (profiles::access(p), crate::cookies::logged_in(p)) {
         (_, true) => (format!("Logged in · {n} cookies"), th.success),
         (Access::LoginRequired, false) => ("Login required for profiles".into(), th.error),
         (Access::LoginRecommended, false) => ("Works best after login".into(), th.text2),
@@ -259,7 +259,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if matches!(app.feed.loading, Some((false, _))) {
         ui.add_space(30.0);
         ui.vertical_centered(|ui| {
-            ui.add(egui::Spinner::new().size(32.0).color(th.primary));
+            w::loader(ui, 32.0, th.primary);
             ui.label(RichText::new(format!("Loading {} posts…", app.feed.platform.name())).color(th.text2));
         });
         return;
@@ -291,7 +291,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         ui.vertical_centered(|ui| {
             if app.feed.loading.is_some() {
-                ui.add(egui::Spinner::new().color(th.primary));
+                w::loader(ui, 16.0, th.primary);
             } else if app.feed.cursor.is_some() {
                 if ui.link(RichText::new("Load more").color(fg2)).clicked() {
                     app.feed.want_more = true;
@@ -300,7 +300,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                 ui.label(RichText::new(format!("{} posts loaded · end of feed", app.feed.items.len())).size(12.0).color(fg2));
             } else {
                 ui.label(RichText::new("No public posts found. The account may be private or empty.").color(fg2));
-                if crate::cookies::count(shown) == 0 && super::settings::can_login() && w::tonal_icon(ui, &th, ICON_LOGIN, &format!("Log in to {}", shown.name())).clicked() {
+                if !crate::cookies::logged_in(shown) && super::settings::can_login() && w::tonal_icon(ui, &th, ICON_LOGIN, &format!("Log in to {}", shown.name())).clicked() {
                     super::settings::start_login(app, &ctx, shown, None);
                 }
             }
@@ -360,7 +360,7 @@ fn toolbar(app: &mut App, ui: &mut Ui, fg2: Color32) {
         ui.label(RichText::new(format!("{} posts", app.feed.items.len())).color(fg2));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if app.feed.bulk.is_some() {
-                ui.add(egui::Spinner::new().color(th.primary));
+                w::loader(ui, 16.0, th.primary);
                 ui.label(RichText::new("Preparing downloads…").color(fg2));
                 return;
             }
@@ -754,7 +754,7 @@ fn details_body(app: &mut App, ui: &mut Ui, it: &FeedItem, enqueue: &mut Enqueue
     match &app.feed.detail_media {
         None => {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().color(th.primary));
+                w::loader(ui, 16.0, th.primary);
                 ui.label(RichText::new("Finding download links…").color(th.text2));
             });
         }
@@ -790,14 +790,14 @@ fn fit(aspect: f32, max: Vec2) -> Vec2 {
     Vec2::new(w, w / aspect)
 }
 
-fn paint_contained(p: &egui::Painter, tex: &egui::TextureHandle, r: Rect) {
+pub(super) fn paint_contained(p: &egui::Painter, tex: &egui::TextureHandle, r: Rect) {
     let [tw, tht] = tex.resolution();
     let s = (r.width() / tw as f32).min(r.height() / tht as f32);
     let fit = Rect::from_center_size(r.center(), Vec2::new(tw as f32 * s, tht as f32 * s));
     p.image(tex.id(), fit, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
 }
 
-fn round_btn(ui: &mut Ui, id: &str, center: egui::Pos2, icon: egui_material_icons::MaterialIcon, size: f32, show: bool) -> egui::Response {
+pub(super) fn round_btn(ui: &mut Ui, id: &str, center: egui::Pos2, icon: egui_material_icons::MaterialIcon, size: f32, show: bool) -> egui::Response {
     let rect = Rect::from_center_size(center, Vec2::splat(size));
     let r = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     if show {
@@ -833,13 +833,13 @@ fn stage(app: &mut App, ui: &mut Ui, ctx: &egui::Context, it: &FeedItem, media: 
     }
     if !playable {
         if media.is_none() {
-            ui.put(Rect::from_center_size(r.center(), Vec2::splat(40.0)), egui::Spinner::new().size(32.0).color(Color32::WHITE));
+            w::spinner(ui, Rect::from_center_size(r.center(), Vec2::splat(40.0)), Color32::WHITE);
         }
         return;
     }
     let hovered = ui.rect_contains_pointer(r);
     if pl.busy() {
-        ui.put(Rect::from_center_size(r.center(), Vec2::splat(40.0)), egui::Spinner::new().size(36.0).color(Color32::WHITE));
+        w::spinner(ui, Rect::from_center_size(r.center(), Vec2::splat(40.0)), Color32::WHITE);
     } else if !pl.playing {
         p.circle_filled(r.center(), 34.0, Color32::from_black_alpha(130));
         p.text(r.center(), egui::Align2::CENTER_CENTER, ICON_PLAY_ARROW.codepoint, egui::FontId::new(44.0, ICON_PLAY_ARROW.font_family()), Color32::WHITE);
@@ -911,7 +911,7 @@ pub fn carousel(thumbs: &mut thumbs::Thumbs, ui: &mut Ui, photos: &[String], thu
     match cur.as_ref().or(if k == 0 { thumb.as_ref() } else { None }) {
         Some(t) => paint_contained(&p, t, r),
         None => {
-            ui.put(Rect::from_center_size(r.center(), Vec2::splat(40.0)), egui::Spinner::new().size(32.0).color(Color32::WHITE));
+            w::spinner(ui, Rect::from_center_size(r.center(), Vec2::splat(40.0)), Color32::WHITE);
         }
     }
     if n > 1 {

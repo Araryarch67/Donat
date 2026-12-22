@@ -34,7 +34,7 @@ fn api(path: &str, referer: &str) -> Result<Value> {
         bail!("Instagram user or post not found.");
     }
     if blocked {
-        if crate::cookies::count(Platform::Instagram) > 0 {
+        if crate::cookies::logged_in(Platform::Instagram) {
             bail!("Instagram is limiting requests from this network right now, even with your login. Wait a while (often an hour or more) before trying again; repeated tries make it last longer.");
         }
         bail!("Instagram is blocking anonymous requests from this network. Log in (Login with WebView) and try again.");
@@ -138,7 +138,7 @@ fn item_from_edge(n: &Value, user: &str) -> FeedItem {
 
 pub fn feed(user: &str, cursor: Option<&str>) -> Result<FeedPage> {
     let referer = format!("https://www.instagram.com/{user}/");
-    let logged = crate::cookies::count(Platform::Instagram) > 0;
+    let logged = crate::cookies::logged_in(Platform::Instagram);
     // cursor = "<user_id>|<max_id>"
     if let Some(c) = cursor {
         let (uid, max_id) = c.split_once('|').ok_or_else(|| anyhow!("bad cursor"))?;

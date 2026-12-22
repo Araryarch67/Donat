@@ -270,19 +270,32 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             if app.settings.pin_scope.is_empty() {
                 app.settings.pin_scope = "both".into();
             }
-            w::row(ui, &th, &t("label-lock-scope", "Lock Scope"), "", |ui| {
-                let scopes = [("both", "lock-scope-both", "Gallery & History"), ("gallery", "lock-scope-gallery", "Gallery Only"), ("history", "lock-scope-history", "History Only")];
-                let labels: Vec<String> = scopes.iter().map(|(_, k, d)| app.tr.t(k, d)).collect();
-                let cur = scopes.iter().position(|s| s.0 == app.settings.pin_scope).unwrap_or(0);
-                if let Some(i) = w::segmented(ui, &th, &labels, cur, false) {
-                    app.settings.pin_scope = scopes[i].0.into();
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut app.settings.new_pin).id_salt("new_pin").hint_text("4-8 digit PIN").password(true).desired_width(140.0));
-                let pin = app.settings.new_pin.trim().to_string();
-                let valid = (4..=8).contains(&pin.len()) && pin.chars().all(|c| c.is_ascii_digit());
-                if ui.add_enabled(valid, egui::Button::new("Set PIN")).clicked() {
+            // Title and hint above, then a full-width control: three choices do not fit beside a title on a phone.
+            ui.label(RichText::new(t("label-lock-scope", "Lock Scope")).size(super::TYPE_BODY));
+            ui.label(RichText::new("What the PIN hides").size(12.0).color(th.text2));
+            ui.add_space(8.0);
+            let scopes = [("both", "Both"), ("gallery", "Gallery"), ("history", "History")];
+            let labels: Vec<String> = scopes.iter().map(|s| s.1.to_string()).collect();
+            let cur = scopes.iter().position(|s| s.0 == app.settings.pin_scope).unwrap_or(0);
+            if let Some(i) = w::segmented(ui, &th, &labels, cur, true) {
+                app.settings.pin_scope = scopes[i].0.into();
+            }
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.label(RichText::new("PIN").size(super::TYPE_BODY));
+            ui.label(RichText::new("4 to 8 digits, asked before the locked pages open").size(12.0).color(th.text2));
+            ui.add_space(8.0);
+            let pin = app.settings.new_pin.trim().to_string();
+            let valid = (4..=8).contains(&pin.len()) && pin.chars().all(|c| c.is_ascii_digit());
+            // Button placed first from the right, so the field takes exactly what is left.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let set = ui.add_enabled_ui(valid, |ui| w::primary(ui, &th, "Set PIN")).inner;
+                let field_w = ui.available_width();
+                egui::Frame::new().fill(th.surface).stroke(egui::Stroke::new(1.0, th.outline)).inner_margin(egui::Margin::symmetric(14, 0)).show(ui, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut app.settings.new_pin).id_salt("new_pin").hint_text("• • • •").password(true).frame(egui::Frame::NONE).char_limit(8).align(egui::Align2::LEFT_CENTER).min_size(egui::Vec2::new(0.0, 44.0)).desired_width(field_w - 28.0));
+                });
+                if set.clicked() {
                     app.cfg.pin = Some(crate::store::make_pin(&pin, &app.settings.pin_scope));
                     app.settings.new_pin.clear();
                     app.unlocked = true;

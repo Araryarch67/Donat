@@ -267,4 +267,11 @@ mod tests {
         assert!(!newer("v0.1.0", "0.1.0"));
         assert!(!newer("v0.0.9", "0.1.0"));
     }
+
+    #[test]
+    #[ignore = "network"]
+    fn finds_this_platform_asset() {
+        let r = latest().unwrap();
+        assert!(r.asset.is_some(), "no asset named {:?} in {}", asset_name(&r.tag), r.tag);
+    }
 }

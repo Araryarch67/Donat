@@ -110,6 +110,20 @@ impl Default for ToolsState {
 const VIDEO: &[&str] = crate::files::VIDEO;
 const IMAGES: &[&str] = crate::imaging::IMAGE_EXTS;
 
+fn image_kind(tool: Tool) -> Option<super::image_tools::Kind> {
+    match tool {
+        Tool::RemoveBg => Some(super::image_tools::Kind::RemoveBg),
+        Tool::RemoveColor => Some(super::image_tools::Kind::RemoveColor),
+        Tool::Twibbon => Some(super::image_tools::Kind::Twibbon),
+        _ => None,
+    }
+}
+
+/// The image editor to show instead of the page, once it has an image.
+pub fn editing(app: &App) -> Option<super::image_tools::Kind> {
+    app.tools.open.and_then(image_kind).filter(|k| app.image.editing(*k))
+}
+
 pub fn show(app: &mut App, ui: &mut Ui) {
     let th = app.theme;
     if let Some(t) = &app.tools.task {
@@ -172,25 +186,27 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         return;
     };
     let key = TOOLS.iter().find(|t| t.0 == tool).map(|t| t.1).unwrap_or("");
-    ui.horizontal(|ui| {
-        if w::icon_btn(ui, &th, ICON_ARROW_BACK, "Back").clicked() && app.tools.task.is_none() {
-            app.tools.open = None;
-        }
-        ui.label(RichText::new(app.tr.t(&format!("tool-{key}-title"), key)).size(super::TYPE_HEADING).family(super::medium()));
-    });
-    ui.label(RichText::new(app.tr.t(&format!("tool-{key}-desc"), "")).color(th.text2));
-    ui.add_space(8.0);
+    // Below desktop width the page header already carries Back and the tool's name.
+    if super::form(ui.ctx()) == super::Form::Desktop {
+        ui.horizontal(|ui| {
+            if w::icon_btn(ui, &th, ICON_ARROW_BACK, "Back").clicked() && app.tools.task.is_none() {
+                app.tools.open = None;
+            }
+            ui.label(RichText::new(app.tr.t(&format!("tool-{key}-title"), key)).size(super::TYPE_HEADING).family(super::medium()));
+        });
+    }
+    // The image editors explain themselves; on phones the image needs that room.
+    let editor = image_kind(tool).is_some();
+    if !(editor && super::form(ui.ctx()) == super::Form::Phone) {
+        ui.label(RichText::new(app.tr.t(&format!("tool-{key}-desc"), "")).color(th.text2));
+        ui.add_space(8.0);
+    }
     let ctx = ui.ctx().clone();
     if tool == Tool::WhatsApp {
         whatsapp(app, ui, &ctx);
         return;
     }
-    let image_kind = match tool {
-        Tool::RemoveBg => Some(super::image_tools::Kind::RemoveBg),
-        Tool::RemoveColor => Some(super::image_tools::Kind::RemoveColor),
-        Tool::Twibbon => Some(super::image_tools::Kind::Twibbon),
-        _ => None,
-    };
+    let image_kind = image_kind(tool);
     if let Some(k) = image_kind {
         super::image_tools::show(app, ui, k);
         return;

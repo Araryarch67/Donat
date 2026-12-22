@@ -480,6 +480,7 @@ impl App {
     fn header(&mut self, ui: &mut egui::Ui) {
         let th = self.theme;
         let form = form(ui.ctx());
+        let open_tool = (self.page == Page::Tools).then(|| self.tools_open_key()).flatten();
         // Top bar (wordmark, status, settings) lives in the sidebar on desktop.
         if form != Form::Desktop {
         ui.horizontal(|ui| {
@@ -487,10 +488,15 @@ impl App {
             if self.page != Page::Home && widgets::icon_btn(ui, &th, ICON_ARROW_BACK, "Back").clicked() {
                 self.back();
             }
-            let resp = self.brand(ui, 30.0, 22.0);
-            widgets::a11y(ui, &th, &resp, egui::Role::Link, "Donat home", None, 0.0);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.page = Page::Home;
+            if let Some(key) = open_tool {
+                // An open tool gets the whole screen: its name takes the wordmark's place.
+                ui.label(egui::RichText::new(self.t(&format!("tool-{key}-title"), key)).size(20.0).family(medium()));
+            } else {
+                let resp = self.brand(ui, 30.0, 22.0);
+                widgets::a11y(ui, &th, &resp, egui::Role::Link, "Donat home", None, 0.0);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.page = Page::Home;
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::icon_btn(ui, &th, ICON_SETTINGS, &self.t("nav-settings", "Settings")).clicked() {
@@ -507,6 +513,10 @@ impl App {
                 }
             });
         });
+        }
+        if open_tool.is_some() {
+            ui.add_space(if form == Form::Desktop { 24.0 } else { 8.0 });
+            return;
         }
         ui.add_space(if form == Form::Desktop { 40.0 } else { 28.0 });
         let (title, sub) = match self.page {
@@ -847,7 +857,7 @@ impl App {
         let th = self.theme;
         let screen = ctx.content_rect();
         // content_rect leaves out the system bars; above the keyboard while it is up.
-        let dock = if form(ctx) == Form::Desktop { 0.0 } else if self.safe.keyboard >= 1.0 { self.safe.keyboard } else { 84.0 };
+        let dock = if form(ctx) == Form::Desktop && !(self.page == Page::Tools && tools_page::editing(self).is_some()) { 0.0 } else if self.safe.keyboard >= 1.0 { self.safe.keyboard } else { 84.0 };
         let lift = 16.0 + dock;
         let width = (screen.width() - 32.0).min(440.0);
         let mut dismiss = None;
@@ -1077,7 +1087,10 @@ impl App {
         if CUSTOM_TITLEBAR {
             egui::Panel::top("titlebar").exact_size(TITLEBAR_H).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(th.bg)).show(ui, |ui| self.titlebar(ui));
         }
-        if form == Form::Desktop {
+        // An image open in an editor tool takes the whole window: no sidebar, dock or page header.
+        let editing = (self.page == Page::Tools).then(|| tools_page::editing(self)).flatten();
+        if editing.is_some() {
+        } else if form == Form::Desktop {
             egui::Panel::left("side").exact_size(232.0).resizable(false).frame(egui::Frame::new().fill(th.bg).inner_margin(Margin::symmetric(16, 0))).show(ui, |ui| self.sidebar(ui));
         } else if self.safe.keyboard < 1.0 {
         // The dock hides while the keyboard is up, like other phone apps.
@@ -1094,6 +1107,10 @@ impl App {
         }
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(th.bg)).show(ui, |ui| {
+            if let Some(kind) = editing {
+                image_tools::editor(self, ui, kind);
+                return;
+            }
             if form == Form::Desktop {
                 // Single hairline between sidebar and content.
                 let r = ui.max_rect();

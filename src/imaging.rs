@@ -61,15 +61,25 @@ fn dist(a: [u8; 3], b: [u8; 3]) -> f32 {
 /// Alpha mask that removes pixels near `color`. `tolerance` and `softness` are 0..100.
 pub fn key_mask(img: &RgbaImage, color: [u8; 3], tolerance: f32, softness: f32) -> GrayImage {
     let soft = softness.max(0.5);
-    GrayImage::from_fn(img.width(), img.height(), |x, y| {
-        let p = img.get_pixel(x, y).0;
-        let t = ((dist([p[0], p[1], p[2]], color) - tolerance) / soft).clamp(0.0, 1.0);
-        Luma([(t * t * (3.0 - 2.0 * t) * p[3] as f32) as u8])
-    })
+    let mut out = GrayImage::new(img.width(), img.height());
+    // Split over the CPU cores: this runs on every slider move.
+    let n = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let chunk = (out.len() / n + 1).max(4096);
+    std::thread::scope(|s| {
+        for (dst, src) in out.chunks_mut(chunk).zip(img.as_raw().chunks(chunk * 4)) {
+            s.spawn(move || {
+                for (d, p) in dst.iter_mut().zip(src.chunks_exact(4)) {
+                    let t = ((dist([p[0], p[1], p[2]], color) - tolerance) / soft).clamp(0.0, 1.0);
+                    *d = (t * t * (3.0 - 2.0 * t) * p[3] as f32) as u8;
+                }
+            });
+        }
+    });
+    out
 }
 
-/// Most common colour (quantised) among the given pixels, averaged back to full precision.
-fn dominant(pixels: impl Iterator<Item = [u8; 4]>) -> Option<[u8; 3]> {
+/// Colours among the given pixels (quantised, averaged back to full precision), most common first.
+fn bins(pixels: impl Iterator<Item = [u8; 4]>) -> Vec<[u8; 3]> {
     let mut bins: std::collections::HashMap<(u8, u8, u8), (u32, [u64; 3])> = Default::default();
     for p in pixels.filter(|p| p[3] > 200) {
         let e = bins.entry((p[0] >> 4, p[1] >> 4, p[2] >> 4)).or_default();
@@ -78,8 +88,13 @@ fn dominant(pixels: impl Iterator<Item = [u8; 4]>) -> Option<[u8; 3]> {
             e.1[i] += p[i] as u64;
         }
     }
-    let (_, (n, sum)) = bins.into_iter().max_by_key(|(_, v)| v.0)?;
-    Some([(sum[0] / n as u64) as u8, (sum[1] / n as u64) as u8, (sum[2] / n as u64) as u8])
+    let mut v: Vec<_> = bins.into_iter().collect();
+    v.sort_by_key(|(k, (n, _))| (std::cmp::Reverse(*n), *k));
+    v.into_iter().map(|(_, (n, s))| s.map(|c| (c / n as u64) as u8)).collect()
+}
+
+fn dominant(pixels: impl Iterator<Item = [u8; 4]>) -> Option<[u8; 3]> {
+    bins(pixels).into_iter().next()
 }
 
 /// Background colour guess for keying: the dominant colour along the border.
@@ -94,6 +109,27 @@ pub fn auto_hole_color(img: &RgbaImage) -> [u8; 3] {
     let (w, h) = img.dimensions();
     let pts = (h / 4..h * 3 / 4).step_by(2).flat_map(|y| (w / 4..w * 3 / 4).step_by(2).map(move |x| (x, y)));
     dominant(pts.map(|(x, y)| img.get_pixel(x, y).0)).unwrap_or([255, 255, 255])
+}
+
+/// Colours that eyes read as the same one.
+pub fn similar(a: [u8; 3], b: [u8; 3]) -> bool {
+    dist(a, b) < 9.0
+}
+
+/// Up to `n` main colours of the image, most common first, without near duplicates.
+pub fn palette(img: &RgbaImage, n: usize) -> Vec<[u8; 3]> {
+    let step = (img.width().max(img.height()) / 256).max(1) as usize;
+    let pts = (0..img.height()).step_by(step).flat_map(|y| (0..img.width()).step_by(step).map(move |x| (x, y)));
+    let mut out: Vec<[u8; 3]> = Vec::new();
+    for c in bins(pts.map(|(x, y)| img.get_pixel(x, y).0)) {
+        if out.len() == n {
+            break;
+        }
+        if !out.iter().any(|o| similar(*o, c)) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 pub fn has_transparency(img: &RgbaImage) -> bool {
@@ -364,6 +400,8 @@ mod tests {
             }
         }
         assert_eq!(auto_border_color(&img), [0, 200, 0]);
+        img.put_pixel(0, 0, image::Rgba([0, 208, 0, 255])); // near duplicate of the green
+        assert_eq!(palette(&img, 6), [[0, 200, 0], [255, 255, 255]]);
         let hole = auto_hole_color(&img);
         assert_eq!(hole, [255, 255, 255]);
         let mask = key_mask(&img, hole, 10.0, 5.0);

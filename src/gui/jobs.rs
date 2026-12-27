@@ -1,5 +1,6 @@
-//! Download manager: batches run on background threads; the UI reads shared progress.
+//! Download manager: one shared queue with `cfg.concurrency` workers; the UI reads shared progress.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,6 +40,64 @@ pub struct Jobs {
     /// Photos to merge into a PDF once a batch finishes: (job indexes, output name).
     pdf_batches: Arc<Mutex<Vec<(Vec<u64>, String)>>>,
     next_id: std::sync::atomic::AtomicU64,
+    queue: Arc<Mutex<Queue>>,
+}
+
+/// One file waiting for a download worker.
+struct Work {
+    id: u64,
+    info: Arc<MediaInfo>,
+    item: MediaItem,
+    cfg: Arc<Config>,
+    cancel: Arc<AtomicBool>,
+    index: Option<usize>,
+}
+
+#[derive(Default)]
+struct Queue {
+    waiting: VecDeque<Work>,
+    workers: usize,
+}
+
+/// Downloads queued files in order until none are left.
+fn worker(queue: &Mutex<Queue>, list: &Mutex<Vec<Job>>, ctx: &eframe::egui::Context) {
+    loop {
+        let w = {
+            let mut q = queue.lock().unwrap();
+            match q.waiting.pop_front() {
+                Some(w) => w,
+                None => {
+                    q.workers -= 1;
+                    return;
+                }
+            }
+        };
+        let status = if w.cancel.load(Ordering::Relaxed) {
+            Status::Cancelled
+        } else {
+            let req = download::Request { info: &w.info, item: &w.item, cfg: &w.cfg, index: w.index, dir: None };
+            let mut on_progress = |p| {
+                if let Some(j) = find(&mut list.lock().unwrap(), w.id) {
+                    j.progress = p;
+                    if matches!(j.status, Status::Queued) {
+                        j.status = Status::Running;
+                    }
+                }
+                ctx.request_repaint();
+            };
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| download::download(&req, &w.cancel, &mut on_progress))) {
+                Ok(Ok(Some(p))) => Status::Done(p),
+                Ok(Ok(None)) => Status::Skipped,
+                Ok(Err(_)) if w.cancel.load(Ordering::Relaxed) => Status::Cancelled,
+                Ok(Err(e)) => Status::Failed(e.to_string()),
+                Err(_) => Status::Failed("The download stopped unexpectedly.".into()),
+            }
+        };
+        if let Some(j) = find(&mut list.lock().unwrap(), w.id) {
+            j.status = status;
+        }
+        ctx.request_repaint();
+    }
 }
 
 fn find(l: &mut [Job], id: u64) -> Option<&mut Job> {
@@ -50,7 +109,7 @@ impl Jobs {
         self.list.lock().unwrap().iter().filter(|j| matches!(j.status, Status::Running | Status::Queued)).count()
     }
 
-    /// Queues `items` of `info`; they download with `cfg.concurrency` workers.
+    /// Queues `items` of `info`; at most `cfg.concurrency` files download at once.
     pub fn enqueue(&self, ctx: &eframe::egui::Context, info: &MediaInfo, items: Vec<MediaItem>, cfg: &Config, as_pdf: bool) {
         if items.is_empty() {
             return;
@@ -78,30 +137,19 @@ impl Jobs {
         if as_pdf {
             self.pdf_batches.lock().unwrap().push((ids.clone(), download::sanitize_title(&info.title, cfg.clean_filename)));
         }
-        let (list, info, cfg, ctx) = (self.list.clone(), info.clone(), cfg.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let res = download::download_many(&info, &items, &cfg, None, &cancel, &|i, p| {
-                if let Some(j) = find(&mut list.lock().unwrap(), ids[i]) {
-                    j.progress = p;
-                    if matches!(j.status, Status::Queued) {
-                        j.status = Status::Running;
-                    }
-                }
-                ctx.request_repaint();
-            });
-            let mut l = list.lock().unwrap();
-            for (i, r) in res.into_iter().enumerate() {
-                if let Some(j) = find(&mut l, ids[i]) {
-                    j.status = match r {
-                        Ok(Some(p)) => Status::Done(p),
-                        Ok(None) => Status::Skipped,
-                        Err(e) if j.cancel.load(Ordering::Relaxed) || e.to_string() == "Cancelled" => Status::Cancelled,
-                        Err(e) => Status::Failed(e.to_string()),
-                    };
-                }
-            }
-            ctx.request_repaint();
-        });
+        // Playlist rows carry their own names; other multi-file posts are numbered.
+        let numbered = items.len() > 1 && !items.iter().all(|i| i.is_track());
+        let (info, cfg_arc) = (Arc::new(info.clone()), Arc::new(cfg.clone()));
+        let mut q = self.queue.lock().unwrap();
+        for (i, (item, id)) in items.into_iter().zip(ids).enumerate() {
+            q.waiting.push_back(Work { id, info: info.clone(), item, cfg: cfg_arc.clone(), cancel: cancel.clone(), index: numbered.then_some(i) });
+        }
+        // All posts share these workers, so "Download all" on many posts keeps to the same limit.
+        while q.workers < cfg.concurrency.clamp(1, 20).min(q.workers + q.waiting.len()) {
+            q.workers += 1;
+            let (queue, list, ctx) = (self.queue.clone(), self.list.clone(), ctx.clone());
+            std::thread::spawn(move || worker(&queue, &list, &ctx));
+        }
     }
 
     pub fn retry(&self, ctx: &eframe::egui::Context, id: u64, cfg: &Config) {
@@ -125,6 +173,10 @@ impl Jobs {
     pub fn pump(&self, toasts: &mut Vec<super::Toast>) -> bool {
         let mut saved = false;
         let mut l = self.list.lock().unwrap();
+        // A cancelled job still waiting for a worker shows as cancelled at once.
+        for j in l.iter_mut().filter(|j| matches!(j.status, Status::Queued) && j.cancel.load(Ordering::Relaxed)) {
+            j.status = Status::Cancelled;
+        }
         for j in l.iter_mut().filter(|j| !j.notified) {
             let msg = match &j.status {
                 Status::Done(p) => Some((format!("Saved {}", p.file_name().and_then(|f| f.to_str()).unwrap_or("")), false)),

@@ -130,6 +130,34 @@ pub fn target_path(dir: &Path, stem: &str, ext: &str, mode: &str) -> Option<Path
     (1..10_000).map(|i| dir.join(format!("{stem} ({i}).{ext}"))).find(|p| !p.exists())
 }
 
+static IN_FLIGHT: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(vec![]);
+
+/// A file name held until its download ends, so two posts with the same title that download at
+/// the same time never write into one file.
+pub struct Reserved(PathBuf);
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        IN_FLIGHT.lock().unwrap().retain(|p| *p != self.0);
+    }
+}
+
+/// `target_path`, also avoiding names other running downloads are about to use.
+pub fn reserve_path(dir: &Path, stem: &str, ext: &str, mode: &str) -> Option<Reserved> {
+    let mut held = IN_FLIGHT.lock().unwrap();
+    let first = dir.join(format!("{stem}.{ext}"));
+    let path = if held.contains(&first) {
+        (1..10_000).map(|i| dir.join(format!("{stem} ({i}).{ext}"))).find(|p| !p.exists() && !held.contains(p))
+    } else {
+        match target_path(dir, stem, ext, mode)? {
+            p if !held.contains(&p) => Some(p),
+            _ => (1..10_000).map(|i| dir.join(format!("{stem} ({i}).{ext}"))).find(|p| !p.exists() && !held.contains(p)),
+        }
+    }?;
+    held.push(path.clone());
+    Some(Reserved(path))
+}
+
 // ---------------- headers ----------------
 
 /// `buildDownloadHeaders`: CDN-specific Referer/Origin/UA, then the item's own headers.
@@ -237,9 +265,10 @@ fn ytdlp_download(spec: &str, dir: &Path, stem: &str, cfg: &Config, cancel: &Ato
     use std::io::BufRead;
     let (watch, q) = spec.split_once("|||").unwrap_or((spec, "best"));
     let audio = q == "audio";
-    let Some(path) = target_path(dir, stem, if audio { "m4a" } else { "mp4" }, &cfg.overwrite_mode) else {
+    let Some(held) = reserve_path(dir, stem, if audio { "m4a" } else { "mp4" }, &cfg.overwrite_mode) else {
         return Ok(None);
     };
+    let path = held.0.clone();
     let ff = ffmpeg_available();
     let fmt = match (audio, q.parse::<u32>().ok(), ff) {
         (true, _, _) => "ba[ext=m4a]/ba".to_string(),
@@ -350,9 +379,10 @@ pub fn download(req: &Request, cancel: &AtomicBool, progress: &mut dyn FnMut(Pro
     }
 
     if let Some(id) = url.strip_prefix("scribd_pdf:") {
-        let Some(path) = target_path(&dir, &stem, "pdf", &cfg.overwrite_mode) else {
+        let Some(held) = reserve_path(&dir, &stem, "pdf", &cfg.overwrite_mode) else {
             return Ok(None);
         };
+        let path = held.0.clone();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             crate::scribd::render(id, &path, cancel, progress)?;
@@ -366,9 +396,10 @@ pub fn download(req: &Request, cancel: &AtomicBool, progress: &mut dyn FnMut(Pro
     let headers = download_headers(item, &url, &info.source_url);
     if url.contains(".m3u8") {
         let ext = resolve_ext(item, &url, "");
-        let Some(path) = target_path(&dir, &stem, &ext, &cfg.overwrite_mode) else {
+        let Some(held) = reserve_path(&dir, &stem, &ext, &cfg.overwrite_mode) else {
             return Ok(None);
         };
+        let path = held.0.clone();
         hls(&url, &headers, &path, cancel)?;
         record(info, item, &path);
         return Ok(Some(path));
@@ -394,9 +425,10 @@ pub fn download(req: &Request, cancel: &AtomicBool, progress: &mut dyn FnMut(Pro
     }
     let total = res.content_length().filter(|t| *t > 0);
     let ext = resolve_ext(item, &url, &ct);
-    let Some(path) = target_path(&dir, &stem, &ext, &cfg.overwrite_mode) else {
+    let Some(held) = reserve_path(&dir, &stem, &ext, &cfg.overwrite_mode) else {
         return Ok(None);
     };
+    let path = held.0.clone();
     let part = path.with_extension(format!("{ext}.part"));
     let ranges = res.headers().get("accept-ranges").and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("bytes"));
     let mut req_headers = headers.clone();
@@ -663,6 +695,12 @@ mod tests {
         assert_eq!(target_path(&d, "a", "mp4", "skip"), None);
         assert_eq!(target_path(&d, "a", "mp4", "rename").unwrap().file_name().unwrap(), "a (1).mp4");
         assert_eq!(target_path(&d, "a", "mp4", "overwrite").unwrap().file_name().unwrap(), "a.mp4");
+        // Names held by running downloads are taken too, and free again afterwards.
+        let one = reserve_path(&d, "b", "mp4", "overwrite").unwrap();
+        let two = reserve_path(&d, "b", "mp4", "overwrite").unwrap();
+        assert_eq!((one.0.file_name().unwrap(), two.0.file_name().unwrap()), ("b.mp4".as_ref(), "b (1).mp4".as_ref()));
+        drop((one, two));
+        assert_eq!(reserve_path(&d, "b", "mp4", "skip").unwrap().0.file_name().unwrap(), "b.mp4");
         let _ = std::fs::remove_dir_all(d);
         assert_eq!(apply_template("{title}_{platform}", "x y", "TikTok", "", true), "x y_TikTok");
     }

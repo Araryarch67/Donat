@@ -7,6 +7,7 @@ pub(crate) mod picker;
 mod setup;
 mod lightbox;
 mod downloads;
+mod fetch;
 mod update;
 pub(crate) mod feed;
 mod gallery;
@@ -980,6 +981,7 @@ impl App {
                     _ => match i.strip_prefix("demo:") {
                         // demo:<url>,<url>… shows a photo post made of those images (viewer tests).
                         Some(list) => home::debug_photos(self, list.split(',').map(str::to_string).collect()),
+                        None if i.starts_with("all:") => home::debug_download_all(self, ctx, &i[4..]),
                         None => {
                             self.home.input = i;
                             home::analyze(self, ctx);
@@ -1078,6 +1080,7 @@ impl App {
         if self.jobs.pump(&mut self.toasts) {
             self.gallery.refresh();
         }
+        home::poll(self, &ctx);
         settings::poll(self);
         if self.update.poll() && self.page != Page::Updates {
             self.toast("A new Donat version is available: open Updates.", false);

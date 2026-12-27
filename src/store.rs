@@ -61,6 +61,9 @@ pub struct Config {
     /// "rename" | "skip" | "overwrite"
     pub overwrite_mode: String,
     pub concurrency: usize,
+    /// Batch analysis: links fetched together, and seconds between two starts.
+    pub batch_parallel: usize,
+    pub batch_delay_secs: u64,
     pub timeout_secs: u64,
     pub header_spoofing: bool,
     pub bypass_ssl: bool,
@@ -88,6 +91,8 @@ impl Default for Config {
             clean_filename: true,
             overwrite_mode: "rename".into(),
             concurrency: 3,
+            batch_parallel: 1,
+            batch_delay_secs: 2,
             timeout_secs: 30,
             header_spoofing: true,
             bypass_ssl: false,

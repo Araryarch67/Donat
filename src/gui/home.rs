@@ -3,7 +3,9 @@
 use eframe::egui::{self, Color32, Margin, Rect, RichText, Ui, Vec2};
 use egui_material_icons::icons::*;
 
-use super::{App, Task, thumbs, widgets as w};
+use std::time::Duration;
+
+use super::{App, fetch::Fetch, thumbs, widgets as w};
 use crate::model::MediaInfo;
 use crate::platform::{self, ALL};
 use crate::util::extract_urls;
@@ -12,13 +14,22 @@ pub struct ResultCard {
     pub info: MediaInfo,
     pub selected: Vec<bool>,
     pub as_pdf: bool,
+    /// Shown as one row instead of the full card.
+    minimized: bool,
+    /// Already sent to Downloads, so "Download all" leaves it out.
+    sent: bool,
 }
 
 impl ResultCard {
+    /// Ticked files. Starts as the best resolution of everything in the post.
+    fn picked(&self) -> Vec<crate::model::MediaItem> {
+        self.info.downloads.iter().zip(&self.selected).filter(|(_, s)| **s).map(|(d, _)| d.clone()).collect()
+    }
+
     pub fn new(info: MediaInfo) -> Self {
-        let picks = crate::mcp::default_pick(&info, false);
+        let picks = crate::mcp::best_pick(&info);
         let selected = (0..info.downloads.len()).map(|i| picks.contains(&i)).collect();
-        ResultCard { info, selected, as_pdf: false }
+        ResultCard { info, selected, as_pdf: false, minimized: false, sent: false }
     }
 }
 
@@ -26,12 +37,15 @@ impl ResultCard {
 pub struct HomeState {
     pub input: String,
     pub batch: bool,
-    analyzing: Option<Task<Vec<(String, Result<MediaInfo, String>)>>>,
+    fetch: Option<Fetch>,
+    /// The last Minimize all / Expand all choice; None = batches arrive minimized, single links open.
+    minimize: Option<bool>,
     pub results: Vec<ResultCard>,
     errors: Vec<(String, String)>,
     clip_offer: Option<String>,
     last_clip: String,
     focus: bool,
+    debug_all: bool,
     /// Photo viewer: (result card, photo position).
     viewer: Option<(usize, usize)>,
 }
@@ -60,46 +74,236 @@ pub fn analyze(app: &mut App, ctx: &egui::Context) {
         app.toast("Paste a link first.", true);
         return;
     }
-    let servers: Vec<String> = urls.iter().map(|u| platform::detect(u).map(|p| app.cfg.server_for(p.id())).unwrap_or("auto".into())).collect();
-    app.home.errors.clear();
-    app.home.analyzing = Some(Task::spawn(ctx, move || {
-        // Batch links are analysed in parallel (bounded by thread count = links, max 8 at once).
-        let mut out = vec![];
-        for chunk in urls.iter().zip(servers.iter()).collect::<Vec<_>>().chunks(8) {
-            let r: Vec<_> = std::thread::scope(|s| {
-                let hs: Vec<_> = chunk.iter().map(|(u, sv)| s.spawn(move || ((*u).clone(), crate::scrapers::scrape(u, sv).map_err(|e| format!("{e:#}"))))).collect();
-                hs.into_iter().map(|h| h.join().unwrap()).collect()
-            });
-            out.extend(r);
+    app.home.batch |= urls.len() > 1;
+    app.home.errors.retain(|(u, _)| app.home.fetch.is_some() && !urls.contains(u));
+    let links: Vec<(String, String)> = urls.into_iter().map(|u| (u.clone(), platform::detect(&u).map(|p| app.cfg.server_for(p.id())).unwrap_or("auto".into()))).collect();
+    if app.home.fetch.as_ref().is_some_and(|f| f.append(links.clone())) {
+        return;
+    }
+    let c = ctx.clone();
+    let (parallel, delay) = limits(&app.cfg);
+    app.home.fetch = Some(Fetch::start(links, parallel, delay, |u, sv| crate::scrapers::scrape(u, sv).map_err(|e| format!("{e:#}")), move || c.request_repaint()));
+}
+
+fn limits(cfg: &crate::store::Config) -> (usize, Duration) {
+    (cfg.batch_parallel.clamp(1, MAX_PARALLEL), Duration::from_secs(cfg.batch_delay_secs.min(MAX_DELAY)))
+}
+
+const MAX_PARALLEL: usize = 8;
+const MAX_DELAY: u64 = 60;
+
+/// Moves finished links into the results. Runs every frame, whatever page is open.
+pub fn poll(app: &mut App, ctx: &egui::Context) {
+    let Some(f) = &app.home.fetch else { return };
+    let batch = app.home.batch || f.snapshot().total > 1;
+    for (u, r) in f.take_ready() {
+        match r {
+            Ok(info) => {
+                let mut card = ResultCard::new(info);
+                card.minimized = app.home.minimize.unwrap_or(batch);
+                let old = app.home.results.iter().position(|c| c.info.source_url == card.info.source_url);
+                match old {
+                    // Batches keep the order of the links, and rows never move while more load.
+                    Some(i) if batch => app.home.results[i] = card,
+                    None if batch => app.home.results.push(card),
+                    _ => {
+                        if let Some(i) = old {
+                            app.home.results.remove(i);
+                        }
+                        app.home.results.insert(0, card);
+                        app.home.viewer = None;
+                    }
+                }
+            }
+            Err(e) => app.home.errors.push((u, e)),
         }
-        out
-    }));
+    }
+    if f.finished() {
+        // The box keeps what still needs work: failed links, links left by Stop, and new text.
+        let (ok, rest) = f.split();
+        if batch {
+            let mut left = rest;
+            left.extend(extract_urls(&app.home.input).into_iter().filter(|u| !ok.contains(u)));
+            let mut seen = std::collections::HashSet::new();
+            left.retain(|u| seen.insert(u.clone()));
+            app.home.batch |= left.len() > 1;
+            app.home.input = left.join("\n");
+        } else if rest.is_empty() {
+            app.home.input.clear();
+        }
+        app.home.fetch = None;
+        if std::mem::take(&mut app.home.debug_all) {
+            download_all(app, ctx);
+        }
+    }
+}
+
+/// Batch pace: how many links load together and how long to wait between them.
+fn pace(app: &mut App, ui: &mut Ui) {
+    let th = app.theme;
+    let (l1, d1) = (app.t("batch-parallel", "Links at the same time"), app.t("batch-parallel-desc", "Lower is safer against blocks"));
+    let (l2, d2) = (app.t("batch-delay", "Wait between links"), app.t("batch-delay-desc", "Seconds before the next link starts"));
+    let mut save = false;
+    let mut changed = |r: egui::Response| save |= r.drag_stopped() || (r.changed() && !r.dragged());
+    ui.add_space(8.0);
+    w::row(ui, &th, &l1, &d1, |ui| changed(ui.add(egui::Slider::new(&mut app.cfg.batch_parallel, 1..=MAX_PARALLEL))));
+    w::row(ui, &th, &l2, &d2, |ui| changed(ui.add(egui::Slider::new(&mut app.cfg.batch_delay_secs, 0..=MAX_DELAY).suffix(" s"))));
+    if save {
+        let _ = app.cfg.save();
+    }
+    if let Some(f) = &app.home.fetch {
+        let (p, d) = limits(&app.cfg);
+        f.set_limits(p, d);
+    }
+}
+
+/// Queue progress with Pause and Stop.
+fn progress(app: &App, ui: &mut Ui) {
+    let th = app.theme;
+    let Some(f) = &app.home.fetch else { return };
+    let s = f.snapshot();
+    ui.add_space(6.0);
+    if s.total < 2 {
+        ui.add(egui::ProgressBar::new(0.0).animate(true).desired_height(2.0).corner_radius(0).fill(th.primary));
+        return;
+    }
+    ui.add(egui::ProgressBar::new(s.done as f32 / s.total as f32).desired_height(3.0).corner_radius(0).fill(th.primary));
+    ui.add_space(4.0);
+    let mut parts = vec![format!("{} / {}", s.done, s.total)];
+    if s.fetching > 0 {
+        parts.push(format!("{} {}", s.fetching, app.t("batch-loading", "loading")));
+    }
+    if s.stopped {
+        parts.push(app.t("batch-stopping", "stopping"));
+    } else if s.paused {
+        parts.push(app.t("batch-paused", "paused"));
+    } else if s.waiting > 0 && !s.next_in.is_zero() {
+        parts.push(format!("{} {} s", app.t("batch-next-in", "next in"), s.next_in.as_secs_f32().ceil()));
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(parts.join(" · ")).size(13.0).color(th.text2));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if s.stopped {
+                return;
+            }
+            if w::small_icon_btn(ui, &th, ICON_STOP, &app.t("btn-stop", "Stop"), th.text).clicked() {
+                f.stop();
+            }
+            let (icon, tip) = if s.paused { (ICON_PLAY_ARROW, app.t("batch-resume", "Resume")) } else { (ICON_PAUSE, app.t("batch-pause", "Pause")) };
+            if w::small_icon_btn(ui, &th, icon, &tip, th.text).clicked() {
+                f.set_paused(!s.paused);
+            }
+        });
+    });
+}
+
+/// Queues every result not sent yet. `Jobs` limits how many files download at once.
+fn download_all(app: &mut App, ctx: &egui::Context) {
+    let cfg = app.cfg.clone();
+    for c in app.home.results.iter_mut().filter(|c| !c.sent && c.selected.contains(&true)) {
+        c.sent = true;
+        app.jobs.enqueue(ctx, &c.info, c.picked(), &cfg, c.as_pdf);
+    }
+    app.toast("Added to downloads", false);
+}
+
+/// Screenshot harness: `all:<links>` analyses the links, then presses Download all.
+pub fn debug_download_all(app: &mut App, ctx: &egui::Context, links: &str) {
+    app.home.input = links.to_string();
+    app.home.debug_all = true;
+    analyze(app, ctx);
+}
+
+/// Actions for all results: Download all, minimize or expand, clear.
+fn toolbar(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
+    let th = app.theme;
+    let left = app.home.results.iter().filter(|c| !c.sent && c.selected.contains(&true)).count();
+    let all_min = app.home.results.iter().all(|c| c.minimized);
+    ui.add_space(16.0);
+    ui.horizontal_wrapped(|ui| {
+        let label = format!("{} ({left})", app.t("btn-download-all-title", "Download All"));
+        let tip = app.t("batch-best-tip", "Saves every video and photo in its best resolution");
+        ui.add_enabled_ui(left > 0, |ui| {
+            if w::primary_icon(ui, &th, ICON_DOWNLOAD, &label).on_hover_text(tip).clicked() {
+                download_all(app, ctx);
+            }
+        });
+        let label = if all_min { app.t("batch-expand-all", "Expand all") } else { app.t("batch-minimize-all", "Minimize all") };
+        if w::outlined(ui, &th, &label).clicked() {
+            app.home.minimize = Some(!all_min);
+            app.home.results.iter_mut().for_each(|c| c.minimized = !all_min);
+        }
+        if w::outlined(ui, &th, &app.t("btn-clear", "Clear")).clicked() {
+            app.home.results.clear();
+            app.home.viewer = None;
+        }
+    });
+}
+
+enum RowAction {
+    Expand,
+    Download,
+    Remove,
+}
+
+/// A minimized result: thumbnail, title, best quality and actions on one line.
+fn compact_row(ui: &mut Ui, th: &super::Theme, thumbs: &mut thumbs::Thumbs, tr: &super::i18n::I18n, card: &ResultCard) -> Option<RowAction> {
+    let mut act = None;
+    egui::Frame::new().fill(th.surface).stroke(egui::Stroke::new(1.0, th.outline)).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+            match card.info.thumbnail.as_deref().and_then(|t| thumbs.get(t)) {
+                Some(tex) => thumbs::paint_cover(ui, &tex, rect, super::R_SM),
+                None => {
+                    ui.painter().rect_filled(rect, super::R_SM, th.surface_high);
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, ICON_IMAGE.codepoint, egui::FontId::new(20.0, ICON_IMAGE.font_family()), th.text2);
+                }
+            }
+            // Three icon buttons with their spacing.
+            let actions_w = 3.0 * (44.0 + ui.spacing().item_spacing.x) + 4.0;
+            let r = ui.allocate_ui(Vec2::new((ui.available_width() - actions_w).max(80.0), 44.0), |ui| {
+                ui.vertical(|ui| {
+                    ui.add(egui::Label::new(RichText::new(&card.info.title).family(super::medium()).size(super::TYPE_BODY)).selectable(false).truncate());
+                    let what = match card.picked().as_slice() {
+                        [d] => d.quality.clone().unwrap_or_else(|| d.display_title()),
+                        v => format!("{} {}", v.len(), tr.t("gallery-count-items", "items")),
+                    };
+                    let mut meta = vec![card.info.platform.clone()];
+                    meta.extend(card.info.author.clone());
+                    meta.push(what);
+                    ui.add(egui::Label::new(RichText::new(meta.join(" · ")).size(12.0).color(th.text2)).selectable(false).truncate());
+                });
+            });
+            let title = ui.interact(r.response.rect, ui.scope_id().with("expand"), egui::Sense::click());
+            if title.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                act = Some(RowAction::Expand);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if w::small_icon_btn(ui, th, ICON_CLOSE, "Remove", th.text2).clicked() {
+                    act = Some(RowAction::Remove);
+                }
+                if w::small_icon_btn(ui, th, ICON_EXPAND_MORE, &tr.t("batch-expand", "Expand"), th.text2).clicked() {
+                    act = Some(RowAction::Expand);
+                }
+                let (icon, color) = if card.sent { (ICON_CHECK, th.success) } else { (ICON_DOWNLOAD, th.text) };
+                if w::small_icon_btn(ui, th, icon, &tr.t("label-download", "Download"), color).clicked() {
+                    act = Some(RowAction::Download);
+                }
+            });
+        });
+    });
+    act
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
     let th = app.theme;
     let ctx = ui.ctx().clone();
-    if let Some(t) = &app.home.analyzing {
-        if let Some(res) = t.take() {
-            app.home.analyzing = None;
-            for (u, r) in res {
-                match r {
-                    Ok(info) => {
-                        app.home.results.retain(|c| c.info.source_url != info.source_url);
-                        app.home.results.insert(0, ResultCard::new(info));
-                    }
-                    Err(e) => app.home.errors.push((u, e)),
-                }
-            }
-            if app.home.errors.is_empty() && !app.home.batch {
-                app.home.input.clear();
-            }
-        }
-    }
 
     // Input: a full-width field (clear and batch toggle only). Actions sit below it.
     let hint = if app.home.batch { app.t("placeholder-batch-link", "Paste multiple links (one per line)...") } else { app.t("placeholder-paste-link", "Paste link here...") };
-    let busy = app.home.analyzing.is_some();
+    let busy = app.home.fetch.is_some();
     let focus_t = ctx.animate_bool_with_time(ui.scope_id().with("hero_focus"), app.home.focus, 0.15);
     let mut go = false;
     let mut focus = false;
@@ -165,6 +369,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         });
     }
 
+    if app.home.batch || app.home.fetch.as_ref().is_some_and(|f| f.snapshot().total > 1) {
+        pace(app, ui);
+    }
+
     // Actions: Paste (secondary) and Analyze (primary, fills the rest).
     ui.add_space(10.0);
     let mut paste = false;
@@ -184,10 +392,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             }
         });
     });
-    if busy {
-        ui.add_space(6.0);
-        ui.add(egui::ProgressBar::new(0.0).animate(true).desired_height(2.0).corner_radius(0).fill(th.primary));
-    }
+    progress(app, ui);
     if paste {
         match w::clipboard_get() {
             Some(t) if app.home.batch => {
@@ -242,10 +447,28 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 
     // Results
+    if app.home.results.len() > 1 {
+        toolbar(app, ui, &ctx);
+    }
     let mut remove = None;
     let mut open_viewer = None;
     let cfg = app.cfg.clone();
     for (ci, card) in app.home.results.iter_mut().enumerate() {
+        if card.minimized {
+            ui.add_space(6.0);
+            let act = ui.push_id(("row", &card.info.source_url), |ui| compact_row(ui, &th, &mut app.thumbs, &app.tr, card)).inner;
+            match act {
+                Some(RowAction::Expand) => card.minimized = false,
+                Some(RowAction::Remove) => remove = Some(ci),
+                Some(RowAction::Download) => {
+                    let items = card.picked();
+                    card.sent |= !items.is_empty();
+                    app.jobs.enqueue(&ctx, &card.info, items, &cfg, card.as_pdf);
+                }
+                None => {}
+            }
+            continue;
+        }
         ui.add_space(12.0);
         let mut enqueue = None;
         w::card(ui, &th, |ui| {
@@ -268,6 +491,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                             if w::small_icon_btn(ui, &th, ICON_CLOSE, "Remove", th.text2).clicked() {
                                 remove = Some(ci);
+                            }
+                            if w::small_icon_btn(ui, &th, ICON_EXPAND_LESS, &app.tr.t("batch-minimize", "Minimize"), th.text2).clicked() {
+                                card.minimized = true;
                             }
                         });
                     });
@@ -351,8 +577,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             ui.horizontal_wrapped(|ui| {
                 let n = card.selected.iter().filter(|s| **s).count();
                 if w::primary_icon(ui, &th, ICON_DOWNLOAD, &format!("Download ({n})")).clicked() && n > 0 {
-                    let items = card.info.downloads.iter().zip(&card.selected).filter(|(_, s)| **s).map(|(d, _)| d.clone()).collect();
-                    enqueue = Some((items, card.as_pdf));
+                    enqueue = Some((card.picked(), card.as_pdf));
+                    card.sent = true;
                 }
                 if card.info.downloads.len() > 1 && w::outlined(ui, &th, if card.selected.iter().all(|s| *s) { "Select none" } else { "Select all" }).clicked() {
                     let all = !card.selected.iter().all(|s| *s);

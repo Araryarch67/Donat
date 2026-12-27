@@ -22,7 +22,7 @@ Donat saves videos, audio and photos from a link or from a whole profile. It run
 
 ## Features
 
-- **Paste and download.** Detects the platform and lists every available quality. Batch mode accepts many links at once.
+- **Paste and download.** Detects the platform and lists every available quality. Batch mode takes many links, loads them at a pace you set, and saves them all in the best resolution with one button.
 - **Profiles.** Browse a creator's posts in a native-style feed, with inline video playback and swipeable photo posts.
 - **Fast transfers.** Large files are fetched over parallel connections, and a Downloads page shows live progress.
 - **Gallery and albums.** Everything you save lands in one Gallery, grouped by day and by folder, with pinch to zoom and swipe between photos. On Android it shows every photo and video on the phone and can be your default gallery app. It comes with full file details: location, size, type, resolution, duration and codecs. Group files into your own albums without moving them.

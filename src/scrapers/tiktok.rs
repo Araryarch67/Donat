@@ -229,6 +229,11 @@ fn resolve_path(clean: &str, cookie: &str) -> String {
     }
 }
 
+/// TikTok leaves the post data out of /photo/<id> pages; /video/<id> has it for photo posts too.
+fn data_page(page: &str) -> String {
+    page.replacen("/photo/", "/video/", 1)
+}
+
 fn scrape_with_cookies(clean: &str, source: &str) -> Result<MediaInfo> {
     let mut session = cookies();
     if session.count() == 0 {
@@ -236,6 +241,7 @@ fn scrape_with_cookies(clean: &str, source: &str) -> Result<MediaInfo> {
     }
     let page = resolve_path(clean, &session.header()).split('?').next().unwrap_or("").to_string();
     let id = cap1(re!(r"/(?:video|photo)/(\d+)"), &page).ok_or_else(|| anyhow!("No /video/<id> or /photo/<id> found in URL: {page}"))?;
+    let page = data_page(&page);
     let mut data = None;
     let mut last_len = 0;
     for attempt in 1..=3 {
@@ -270,8 +276,9 @@ fn scrape_with_cookies(clean: &str, source: &str) -> Result<MediaInfo> {
         ("Origin".to_string(), "https://www.tiktok.com".to_string()),
         ("User-Agent".to_string(), TIKTOK_DESKTOP_UA.to_string()),
     ];
-    let videos = collect_video_urls(&item, &session.chain_token());
     let images = collect_image_urls(&item);
+    // A photo post's "video" is only its slideshow sound, never something to save as MP4.
+    let videos = if images.is_empty() { collect_video_urls(&item, &session.chain_token()) } else { vec![] };
     let mut downloads: Vec<MediaItem> = videos.iter().take(4).enumerate().map(|(i, (u, q))| MediaItem::new(q.clone(), u.clone()).mirror(i > 0).with_headers(&headers)).collect();
     downloads.extend(images.iter().map(|u| MediaItem::new("PHOTO", u.clone()).with_headers(&headers)));
     if let Some(m) = js(&item, "/music/playUrl").filter(|m| m.starts_with("http")) {
@@ -510,6 +517,11 @@ pub fn scrape(url: &str, source: &str) -> Result<MediaInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn photo_posts_load_from_the_video_page() {
+        assert_eq!(data_page("https://www.tiktok.com/@a/photo/72"), "https://www.tiktok.com/@a/video/72");
+        assert_eq!(data_page("https://www.tiktok.com/@a/video/72"), "https://www.tiktok.com/@a/video/72");
+    }
     #[test]
     fn cookie_formats() {
         let net = "# Netscape\n.tiktok.com\tTRUE\t/\tTRUE\t0\tsessionid\tabc\n.google.com\tTRUE\t/\tTRUE\t0\tg\tx\n#HttpOnly_.tiktok.com\tTRUE\t/\tTRUE\t0\ttt_chain_token\ttok";

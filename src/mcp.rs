@@ -91,6 +91,75 @@ pub fn default_pick(info: &MediaInfo, audio_only: bool) -> Vec<usize> {
     d.iter().position(|x| !x.is_mirror && !x.is_audio()).or(Some(0)).filter(|_| !d.is_empty()).into_iter().collect()
 }
 
+/// Resolution written in an item's labels, as the short side in pixels ("1080p", "1280x720", "HD").
+/// 0 = not stated; negative = a copy worth less than an unlabelled one.
+fn resolution(d: &crate::model::MediaItem) -> i64 {
+    let t = format!("{} {}", d.kind, d.quality.as_deref().unwrap_or("")).to_lowercase();
+    if t.contains("watermark") && !t.contains("without watermark") || t.contains("stream") {
+        return -1;
+    }
+    if crate::re!(r"\bbest\b").is_match(&t) {
+        return i64::MAX;
+    }
+    if let Some(c) = crate::re!(r"(\d{3,5})\s*[x×]\s*(\d{3,5})").captures(&t) {
+        return c[1].parse::<i64>().unwrap_or(0).min(c[2].parse().unwrap_or(0));
+    }
+    if let Some(c) = crate::re!(r"(\d{3,4})\s*p\b").captures(&t) {
+        return c[1].parse().unwrap_or(0);
+    }
+    [(r"\b(8k)\b", 4320), (r"\b(4k|uhd)\b", 2160), (r"\b(2k|qhd)\b", 1440), (r"\b(fhd|full hd)\b", 1080), (r"\bhd\b", 720), (r"\bsd\b", 480)]
+        .iter()
+        .find(|(re, _)| regex::Regex::new(re).unwrap().is_match(&t))
+        .map_or(0, |(_, v)| *v)
+}
+
+/// Every photo, video or track of a post once, each in its best resolution ("Download all").
+pub fn best_pick(info: &MediaInfo) -> Vec<usize> {
+    let d = &info.downloads;
+    let base = default_pick(info, false);
+    if d.iter().filter(|x| x.is_track()).count() > 1 {
+        return base;
+    }
+    let visible = |i: &usize| !d[*i].is_audio() && !d[*i].kind.to_lowercase().contains("cover");
+    let videos: Vec<usize> = (0..d.len()).filter(|i| visible(i) && !d[*i].is_image()).collect();
+    let photos: Vec<usize> = (0..d.len()).filter(|i| visible(i) && d[*i].is_image()).collect();
+    if videos.is_empty() && photos.is_empty() {
+        // Songs: the audio, not its cover art.
+        return d.iter().position(|x| x.is_audio()).map_or(base, |i| vec![i]);
+    }
+    // Copies of one video or photo share a thumbnail (or have none) and differ in resolution.
+    // Without any resolution to compare, equal labels ("MP4", "MP4") are separate files of a carousel.
+    let best_of = |items: &[usize]| -> Vec<usize> {
+        let mut groups: Vec<(Option<&str>, Vec<usize>)> = vec![];
+        for &i in items {
+            let key = d[i].thumbnail.as_deref();
+            match groups.iter_mut().find(|g| g.0 == key) {
+                Some(g) => g.1.push(i),
+                None => groups.push((key, vec![i])),
+            }
+        }
+        let mut out = vec![];
+        for (_, g) in groups {
+            let plain = g.iter().all(|i| resolution(&d[*i]) == 0);
+            if plain && g.iter().all(|i| d[*i].is_image() || matches!(d[*i].kind.as_str(), "MP4" | "VIDEO") || crate::re!(r"(?i)^video \d+$").is_match(&d[*i].kind)) {
+                out.extend(g.into_iter().filter(|i| d[*i].is_image() || !d[*i].is_mirror));
+            } else {
+                // First wins a tie; a mirror only wins with a higher resolution.
+                out.extend(g.into_iter().rev().max_by_key(|i| (resolution(&d[*i]), !d[*i].is_mirror)));
+            }
+        }
+        out
+    };
+    let mut out = best_of(&videos);
+    // Next to a video, photos count only where a post can mix both; elsewhere they are its cover.
+    let numbered = photos.iter().any(|i| crate::re!(r"(?i)^photo \d+$").is_match(&d[*i].kind));
+    if videos.is_empty() || numbered || matches!(info.platform.as_str(), "Instagram" | "Threads") || (info.platform == "TikTok" && videos.iter().all(|i| resolution(&d[*i]) == 0)) {
+        out.extend(best_of(&photos));
+    }
+    out.sort_unstable();
+    if out.is_empty() { base } else { out }
+}
+
 pub fn download_selected(info: &MediaInfo, picks: &[usize], cfg: &Config, as_pdf: bool) -> (Vec<PathBuf>, Vec<String>) {
     let items: Vec<_> = picks.iter().filter_map(|i| info.downloads.get(*i).cloned()).collect();
     let cancel = AtomicBool::new(false);
@@ -296,5 +365,43 @@ mod tests {
         assert_eq!(default_pick(&i, true), vec![2]);
         let p = MediaInfo::new("t", vec![MediaItem::new("PHOTO", "a"), MediaItem::new("PHOTO", "b")], "s");
         assert_eq!(default_pick(&p, false), vec![0, 1]);
+    }
+}
+
+#[cfg(test)]
+mod best_pick_tests {
+    use super::*;
+    use crate::model::MediaItem;
+
+    fn pick(platform: &str, items: Vec<MediaItem>) -> Vec<usize> {
+        let mut i = MediaInfo::new("t", items, "https://x");
+        i.platform = platform.into();
+        best_pick(&i)
+    }
+    fn m(k: &str) -> MediaItem {
+        MediaItem::new(k, format!("https://x/{k}"))
+    }
+
+    #[test]
+    fn picks_highest_resolution_once() {
+        assert_eq!(pick("Facebook", vec![m("360p (SD)"), m("1080p (HD)"), m("720p (HD)")]), [1]);
+        assert_eq!(pick("YouTube", vec![m("MP4 1080p"), m("MP4 Best"), m("M4A Audio")]), [1]);
+        assert_eq!(pick("TikTok", vec![m("720p"), m("1080p").mirror(true), m("MP3")]), [1]);
+        assert_eq!(pick("TikTok", vec![m("1080p"), m("1080p").mirror(true)]), [0]);
+        assert_eq!(pick("Douyin", vec![m("MP4 (Watermark)"), m("MP4"), m("MP3")]), [1]);
+        assert_eq!(pick("Weibo", vec![m("MP4").quality("SD"), m("MP4").quality("HD")]), [1]);
+        assert_eq!(pick("Pixiv", vec![m("UGOIRA (MP4)"), m("UGOIRA (GIF)"), m("UGOIRA (ZIP)")]), [0]);
+    }
+
+    #[test]
+    fn keeps_every_item_of_a_carousel() {
+        let t = |k: &str, th: &str| m(k).thumb(Some(th.into()));
+        assert_eq!(pick("Instagram", vec![m("MP4"), m("PHOTO"), m("PHOTO")]), [0, 1, 2]);
+        assert_eq!(pick("Instagram", vec![m("Video 1"), m("Photo 2")]), [0, 1]);
+        assert_eq!(pick("Instagram", vec![t("PHOTO", "a").quality("640x800"), t("PHOTO", "a").quality("1080x1350"), t("PHOTO", "b")]), [1, 2]);
+        assert_eq!(pick("X (Twitter)", vec![t("640x360", "a"), t("1280x720", "a"), t("1920x1080", "b")]), [1, 2]);
+        assert_eq!(pick("RedNote", vec![m("MP4"), m("PHOTO")]), [0]);
+        assert_eq!(pick("TikTok", vec![m("PHOTO"), m("PHOTO"), m("MP3")]), [0, 1]);
+        assert_eq!(pick("Spotify", vec![m("MP3"), m("Cover [HD]")]), [0]);
     }
 }

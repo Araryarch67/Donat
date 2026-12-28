@@ -80,6 +80,8 @@ pub struct Config {
     pub pin: Option<PinLock>,
     pub audio_only: bool,
     pub save_as_pdf: bool,
+    /// Gallery mode: only what Donat saved, or every photo and video on the device.
+    pub gallery_donat_only: bool,
 }
 
 impl Default for Config {
@@ -107,6 +109,7 @@ impl Default for Config {
             pin: None,
             audio_only: false,
             save_as_pdf: false,
+            gallery_donat_only: !cfg!(target_os = "android"),
         }
     }
 }

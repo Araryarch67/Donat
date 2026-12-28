@@ -25,8 +25,8 @@ Donat saves videos, audio and photos from a link or from a whole profile. It run
 - **Paste and download.** Detects the platform and lists every available quality. Batch mode takes many links, loads them at a pace you set, and saves them all in the best resolution with one button.
 - **Profiles.** Browse a creator's posts in a native-style feed, with inline video playback and swipeable photo posts.
 - **Fast transfers.** Large files are fetched over parallel connections, and a Downloads page shows live progress.
-- **Gallery and albums.** Everything you save lands in one Gallery, grouped by day and by folder, with pinch to zoom and swipe between photos. On Android it shows every photo and video on the phone and can be your default gallery app. It comes with full file details: location, size, type, resolution, duration and codecs. Group files into your own albums without moving them.
-- **16 built-in tools.** Background removal, chroma key and twibbon frames, plus video, audio, image, PDF and lookup utilities.
+- **Gallery and albums.** Everything you save lands in one Gallery, grouped by day and by folder, with pinch to zoom and swipe between photos. Switch between **All**, every photo and video on the device, and **Donat**, only what you saved with Donat. On Android it can be your default gallery app. It comes with full file details: location, size, type, resolution, duration and codecs. Group files into your own albums without moving them.
+- **17 built-in tools.** Video frames to HD photos, background removal, chroma key and twibbon frames, plus video, audio, image, PDF and lookup utilities.
 - **Private by design.** Sign-in sessions stay on your device and are sent only to the platform they belong to.
 - **Automatic updates.** New releases are detected on launch and installed in one click.
 
@@ -69,6 +69,7 @@ WhatsApp profile photos and statuses are available from **Tools**.
 
 | Tool | What it does |
 |---|---|
+| Video to Photos | Split a video into frames, pick the ones you like, and save them 2× or 4× larger with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN), on your device. |
 | Video Compressor | Reduce video file size while keeping visual quality. |
 | Video to Audio | Extract the soundtrack from any local video file. |
 | Video FPS Converter | Change the frame rate to 15, 24, 30, 60 or a custom value. |

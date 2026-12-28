@@ -4,6 +4,7 @@ pub mod cookies;
 pub mod deps;
 pub mod download;
 pub mod files;
+pub mod frames;
 pub mod gui;
 pub mod http;
 pub mod imaging;
@@ -17,6 +18,7 @@ pub mod scrapers;
 pub mod scribd;
 pub mod store;
 pub mod tools;
+pub mod upscale;
 pub mod util;
 #[cfg(target_os = "android")]
 pub mod android;

@@ -1,4 +1,4 @@
-//! Tools: the 12 utilities as a card grid, each opening its own panel.
+//! Tools: the utilities as a card grid, each opening its own panel.
 
 use eframe::egui::{self, RichText, Ui, Vec2};
 use egui_material_icons::{MaterialIcon, icons::*};
@@ -26,9 +26,10 @@ enum Tool {
     RemoveBg,
     RemoveColor,
     Twibbon,
+    Frames,
 }
 
-const TOOLS: [(Tool, &str, MaterialIcon); 16] = [
+const TOOLS: [(Tool, &str, MaterialIcon); 17] = [
     (Tool::RemoveBg, "removebg", ICON_CONTENT_CUT),
     (Tool::RemoveColor, "removecolor", ICON_COLORIZE),
     (Tool::Twibbon, "twibbon", ICON_FILTER_FRAMES),
@@ -38,6 +39,7 @@ const TOOLS: [(Tool, &str, MaterialIcon); 16] = [
     (Tool::TikTok, "tiktok", ICON_PERSON_SEARCH),
     (Tool::WhatsApp, "whatsapp", ICON_CHAT),
     (Tool::Anime, "anime", ICON_IMAGE_SEARCH),
+    (Tool::Frames, "frames", ICON_THEATERS),
     (Tool::Compressor, "compressor", ICON_COMPRESS),
     (Tool::Extractor, "extractor", ICON_AUDIO_FILE),
     (Tool::Fps, "fps", ICON_SLOW_MOTION_VIDEO),
@@ -206,6 +208,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         whatsapp(app, ui, &ctx);
         return;
     }
+    if tool == Tool::Frames {
+        super::frames_tool::show(app, ui);
+        return;
+    }
     let image_kind = image_kind(tool);
     if let Some(k) = image_kind {
         super::image_tools::show(app, ui, k);
@@ -293,7 +299,7 @@ fn panel(app: &mut App, ui: &mut Ui, tool: Tool, ctx: &egui::Context) {
     let s = &app.tools;
     let has_file = first.is_some();
     match tool {
-        Tool::WhatsApp | Tool::RemoveBg | Tool::RemoveColor | Tool::Twibbon => {} // own pages
+        Tool::WhatsApp | Tool::RemoveBg | Tool::RemoveColor | Tool::Twibbon | Tool::Frames => {} // own pages
         Tool::Compressor => {
             file_picker(app, ui, VIDEO, false);
             level_chips(app, ui, ["Light", "Balanced", "Strong"]);

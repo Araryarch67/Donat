@@ -1,5 +1,5 @@
-//! Gallery: every photo and video on the phone (on desktop, the Donat folder) as a grid grouped
-//! by day, with folders and the user's own albums. Long-press or Select picks several files.
+//! Gallery: every photo and video on the device (mode All) or only what Donat saved (mode Donat)
+//! as a grid grouped by day, with folders and the user's own albums. Long-press or Select picks several files.
 
 use super::{App, Form, Page, Task, thumbs, widgets as w};
 use crate::store;
@@ -60,7 +60,8 @@ pub struct GalleryState {
     folders: Vec<Folder>,
     /// Grows whenever files or albums change, so the cached view is rebuilt.
     rev: u64,
-    scanning: Option<Task<Vec<FileEntry>>>,
+    /// The running scan and the mode it is for.
+    scanning: Option<(bool, Task<Vec<FileEntry>>)>,
     stale: bool,
     drawn_frame: u64,
     focused: bool,
@@ -209,16 +210,51 @@ fn parse_index(s: &str) -> Vec<FileEntry> {
         .collect()
 }
 
+/// Where computers keep photos and videos. Folders inside another one of these are left out.
+#[cfg(not(target_os = "android"))]
+fn media_dirs() -> Vec<PathBuf> {
+    outermost([dirs::picture_dir(), dirs::video_dir(), dirs::download_dir(), dirs::desktop_dir()].into_iter().flatten().collect(), dirs::home_dir().as_deref())
+}
+
+/// Drops repeats, folders inside another in the list, and `home` itself: a system without, say,
+/// a Pictures folder may answer with the whole home folder.
+#[cfg_attr(target_os = "android", allow(dead_code))]
+fn outermost(mut dirs: Vec<PathBuf>, home: Option<&Path>) -> Vec<PathBuf> {
+    dirs.retain(|d| Some(d.as_path()) != home);
+    dirs.sort();
+    let mut out: Vec<PathBuf> = vec![];
+    for d in dirs {
+        if !out.iter().any(|o| d.starts_with(o)) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// What Donat saved, newest first: its folder, and downloads that went to another folder before.
+fn collect_donat(dir: &Path) -> Vec<FileEntry> {
+    let mut out = scan(dir);
+    let seen: HashSet<PathBuf> = out.iter().map(|f| f.path.clone()).collect();
+    let earlier: HashSet<PathBuf> = store::load_history().into_iter().map(|h| PathBuf::from(h.path)).filter(|p| !seen.contains(p) && p.is_file()).collect();
+    out.extend(earlier.into_iter().map(entry).filter(|f| f.kind != "file"));
+    newest_first(&mut out);
+    out
+}
+
+fn newest_first(v: &mut [FileEntry]) {
+    v.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+}
+
 /// Everything the Gallery can show, newest first.
 fn collect(dir: &Path) -> Vec<FileEntry> {
     #[cfg(target_os = "android")]
     let mut out = parse_index(&crate::android::media_list());
     #[cfg(not(target_os = "android"))]
-    let mut out: Vec<FileEntry> = vec![];
+    let mut out: Vec<FileEntry> = media_dirs().iter().flat_map(|d| scan(d)).filter(|f| matches!(f.kind, "image" | "video")).collect();
     // Donat's own folder too: it also holds music and PDFs, and files the index has not seen yet.
     let seen: HashSet<PathBuf> = out.iter().map(|f| f.path.clone()).collect();
     out.extend(scan(dir).into_iter().filter(|f| !seen.contains(&f.path)));
-    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+    newest_first(&mut out);
     out
 }
 
@@ -345,7 +381,7 @@ fn paint_tile(app: &mut App, ui: &Ui, f: &FileEntry, r: Rect) {
     p.galley(egui::pos2(r.left() + 8.0, r.center().y + 12.0), p.layout_job(job), th.text);
 }
 
-fn check(p: &egui::Painter, th: &super::Theme, at: egui::Pos2, on: bool) {
+pub(super) fn check(p: &egui::Painter, th: &super::Theme, at: egui::Pos2, on: bool) {
     let r = Rect::from_center_size(at, Vec2::splat(20.0));
     p.rect(r, 0.0, if on { th.primary } else { Color32::from_black_alpha(90) }, egui::Stroke::new(1.5, if on { th.primary } else { Color32::WHITE }), egui::StrokeKind::Inside);
     if on {
@@ -363,7 +399,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     title_row(app, ui);
 
     #[cfg(target_os = "android")]
-    if app.gallery.denied {
+    if app.gallery.denied && !app.cfg.gallery_donat_only {
         w::card(ui, &th, |ui| {
             ui.label(RichText::new("See every photo on this phone").size(super::TYPE_HEADING).family(super::medium()));
             ui.label(RichText::new("Only files saved by Donat show up now. Allow access to all files to see your camera, screenshots and other folders here.").color(th.text2));
@@ -376,7 +412,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 
     if matches!(app.gallery.place, Place::All | Place::Folders) && app.gallery.search.is_none() {
-        let labels = [app.t("gallery-filter-all", "All"), "Photos".into(), "Videos".into(), "Folders".into()];
+        // Whose files: everything on the device, or only what Donat saved.
+        let modes = [app.t("gallery-mode-all", "All"), app.t("gallery-mode-donat", "Donat")];
+        if let Some(i) = w::segmented(ui, &th, &modes, app.cfg.gallery_donat_only as usize, true) {
+            if app.cfg.gallery_donat_only != (i == 1) {
+                app.cfg.gallery_donat_only = i == 1;
+                app.save_cfg();
+                app.gallery.end_select();
+                app.gallery.files = None; // shows the loader until the new list is ready
+            }
+        }
+        ui.add_space(8.0);
+        let labels = [app.t("gallery-filter-media", "Everything"), app.t("gallery-filter-photos", "Photos"), app.t("gallery-filter-videos", "Videos"), app.t("gallery-filter-folders", "Folders")];
         let now = if app.gallery.place == Place::Folders { 3 } else { app.gallery.filter };
         if let Some(i) = w::segmented(ui, &th, &labels, now, true) {
             app.gallery.end_select();
@@ -493,22 +540,25 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 /// Starts and collects scans: on opening the page, on returning to the app, and after changes.
 fn poll(app: &mut App, ctx: &egui::Context) {
     let g = &mut app.gallery;
-    if let Some(f) = g.scanning.as_ref().and_then(|t| t.take()) {
-        g.scanning = None;
-        g.set_files(f);
+    let donat = app.cfg.gallery_donat_only;
+    if let Some(f) = g.scanning.as_ref().and_then(|t| t.1.take()) {
+        // A scan for the mode that was just left is dropped.
+        if g.scanning.take().is_some_and(|s| s.0 == donat) {
+            g.set_files(f);
+        }
     }
     let frame = ctx.cumulative_frame_nr();
     let focused = ctx.input(|i| i.focused);
     let returned = frame > g.drawn_frame + 1 || (focused && !g.focused);
     (g.drawn_frame, g.focused) = (frame, focused);
-    if (g.files.is_none() || g.stale || returned) && g.scanning.is_none() {
+    if (g.files.is_none() || g.stale || returned) && g.scanning.as_ref().is_none_or(|s| s.0 != donat) {
         g.stale = false;
         #[cfg(target_os = "android")]
         {
             g.denied = !crate::android::has_storage_access();
         }
         let dir = app.cfg.download_dir.clone();
-        g.scanning = Some(Task::spawn(ctx, move || collect(&dir)));
+        g.scanning = Some((donat, Task::spawn(ctx, move || if donat { collect_donat(&dir) } else { collect(&dir) })));
     }
 }
 
@@ -615,9 +665,10 @@ fn empty(app: &mut App, ui: &mut Ui) {
             app.gallery.place = Place::All;
         }
     } else if app.gallery.filter != 0 {
-        w::empty_state(ui, &th, if app.gallery.filter == 1 { "No photos yet." } else { "No videos yet." }, "Switch to All to see everything.");
+        w::empty_state(ui, &th, if app.gallery.filter == 1 { "No photos yet." } else { "No videos yet." }, "Choose Everything to see all files.");
     } else {
-        w::empty_state(ui, &th, &app.t("gallery-empty", "No media found in your Donat folders yet."), &format!("Files saved to {} show up here.", app.cfg.download_dir.display()));
+        let title = if app.cfg.gallery_donat_only { app.t("gallery-donat-empty", "Nothing downloaded with Donat yet.") } else { app.t("gallery-empty-all", "No photos or videos found.") };
+        w::empty_state(ui, &th, &title, &format!("Files saved to {} show up here.", app.cfg.download_dir.display()));
         if w::primary(ui, &th, "Download something").clicked() {
             app.page = Page::Home;
         }
@@ -1058,6 +1109,21 @@ mod tests {
         let g = group(&[at("a", 2026, 11, 9), at("b", 2026, 11, 4), at("c", 2026, 10, 1)], 3, today);
         assert_eq!(g.iter().map(|g| (g.label.as_str(), g.from, g.to)).collect::<Vec<_>>(), [("November 2026", 0, 2), ("October 2026", 2, 3)]);
         assert!(group(&[], 3, today).is_empty());
+    }
+
+    #[test]
+    fn donat_mode_and_media_folders() {
+        let v = |l: &[&str]| l.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(outermost(v(&["/h/Pictures", "/h", "/h/Downloads", "/h/Pictures/Videos", "/h/Pictures"]), Some(Path::new("/h"))), v(&["/h/Downloads", "/h/Pictures"]));
+        let root = std::env::temp_dir().join(format!("donat-gal-{}", crate::util::random_alnum(6)));
+        std::fs::create_dir_all(root.join("Donat/TikTok")).unwrap();
+        for f in ["Donat/TikTok/a.jpg", "Donat/b.mp4", "Donat/c.txt", "camera.jpg"] {
+            std::fs::write(root.join(f), b"x").unwrap();
+        }
+        let got: Vec<PathBuf> = collect_donat(&root.join("Donat")).into_iter().map(|f| f.path).filter(|p| p.starts_with(&root)).collect();
+        assert_eq!(got.len(), 2);
+        assert!(!got.contains(&root.join("camera.jpg")));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -10,6 +10,7 @@ mod downloads;
 mod fetch;
 mod update;
 pub(crate) mod feed;
+mod frames_tool;
 mod gallery;
 mod home;
 mod i18n;
@@ -391,6 +392,7 @@ pub struct App {
     pub gallery: gallery::GalleryState,
     pub tools: tools_page::ToolsState,
     pub image: image_tools::ImageState,
+    pub stills: frames_tool::FramesState,
     pub downloads: downloads::DownloadsState,
     pub update: update::UpdateState,
     pub details: details::DetailsState,
@@ -432,6 +434,7 @@ impl App {
             gallery: Default::default(),
             tools: Default::default(),
             image: Default::default(),
+            stills: Default::default(),
             downloads: Default::default(),
             update: Default::default(),
             details: Default::default(),
@@ -691,6 +694,7 @@ impl App {
             || self.gallery.back_dialog()
             || self.details.open.take().is_some()
             || self.lightbox.back()
+            || self.stills.back()
             || (self.page == Page::Gallery && self.gallery.back())
             || self.library.back()
             || self.home.back()
@@ -951,6 +955,7 @@ impl App {
             }
             if let Some(i) = input {
                 match self.page {
+                    Page::Tools if page == "tools:frames" => frames_tool::debug_load(self, ctx, &i),
                     Page::Tools => image_tools::debug_load(self, ctx, &i),
                     Page::Gallery => match i.strip_prefix("view:") {
                         Some(p) => {
@@ -1115,6 +1120,8 @@ impl App {
         }
         if picking {
             egui::Panel::bottom("picking").frame(egui::Frame::new().fill(th.surface).stroke(Stroke::new(1.0, th.outline)).inner_margin(Margin::symmetric(16, 10))).show_separator_line(false).show(ui, |ui| gallery::select_bar(self, ui));
+        } else if frames_tool::has_bar(self) {
+            egui::Panel::bottom("stills").frame(egui::Frame::new().fill(th.surface).stroke(Stroke::new(1.0, th.outline)).inner_margin(Margin::symmetric(16, 10))).show_separator_line(false).show(ui, |ui| frames_tool::bar(self, ui));
         } else if form != Form::Desktop && editing.is_none() && self.safe.keyboard < 1.0 {
         // The dock hides while the keyboard is up, like other phone apps.
         egui::Panel::bottom("nav").frame(egui::Frame::new().fill(th.bg).inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 14 })).show_separator_line(false).show(ui, |ui| {
@@ -1211,6 +1218,8 @@ impl App {
         }
         lightbox::show(self, &ctx);
         gallery::dialogs(self, &ctx);
+        frames_tool::poll(self);
+        frames_tool::viewer(self, &ctx);
         setup::show(self, &ctx);
         picker::show(self, &ctx);
         self.splash(&ctx);

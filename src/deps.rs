@@ -31,7 +31,7 @@ pub fn ffmpeg_path() -> PathBuf {
 
 /// Fetches a whole file into memory, reporting progress 0..0.9 against `expect_mb` when the
 /// server sends no length.
-fn fetch(what: &str, url: &str, expect_mb: u32, progress: &dyn Fn(f32)) -> Result<Vec<u8>> {
+pub(crate) fn fetch(what: &str, url: &str, expect_mb: u32, progress: &dyn Fn(f32)) -> Result<Vec<u8>> {
     let mut res = crate::http::download_client()?.get(url).send().map_err(|e| anyhow!("{what} download failed: {e}"))?;
     if !res.status().is_success() {
         bail!("{what} download failed: HTTP {}", res.status());
